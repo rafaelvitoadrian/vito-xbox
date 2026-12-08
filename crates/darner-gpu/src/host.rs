@@ -3142,7 +3142,7 @@ fn lazy_prelude() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_LAZY_PRELUDE").is_none_or(|v| v != "0"))
 }
 
-// Allocator trim: memory stack by skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0),
+// Allocator trim: memory stack by skornuta (commit 57fb136, GPL-3.0),
 // patches 13 and 17.
 
 /// Whether host command allocators are taken anew now and then
@@ -3986,7 +3986,7 @@ fn indirect_give_back() -> bool {
     })
 }
 
-// Indirect budgets packed: memory stack by skornuta (skornuta/victory-memory-stack 57fb136,
+// Indirect budgets packed: memory stack by skornuta (commit 57fb136,
 // GPL-3.0), patch 23.
 
 /// Whether host lists' indirect-work budgets in memory the CPU maps share
@@ -4286,7 +4286,7 @@ struct Spare<T> {
     bytes: u64,
     /// The fewest bytes kept since the last [`Spare::trim`]: kept all that
     /// while and never asked for (memory stack by skornuta,
-    /// skornuta/victory-memory-stack 57fb136, GPL-3.0).
+    /// skornuta and contributors 57fb136, GPL-3.0).
     low: u64,
 }
 
@@ -4646,7 +4646,7 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
     }
     // With `DARNER_ALLOCATOR_TRIM=1`, every ten seconds: the chunks kept all
     // that while and never taken go too (memory stack by skornuta,
-    // skornuta/victory-memory-stack 57fb136, GPL-3.0). No list holds them.
+    // skornuta and contributors 57fb136, GPL-3.0). No list holds them.
     if allocator_trim().is_some() {
         static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let now = now_ms();
@@ -6461,7 +6461,7 @@ struct Sent {
 /// unset: written on the line's thread, exactly as before; `DARNER_AB` can
 /// switch it in diagnostics builds).
 ///
-/// Ported from Biskwit/VIctory-reloaded (commit 821867c, "perf(host): the
+/// Ported from Biskwit and contributors (commit 821867c, "perf(host): the
 /// card steps' slots and list closes off the line", GPL-3.0-or-later), where
 /// it is on by default with the split. Only its slots half is here: its
 /// other half closed host lists when they are reset instead of when one is
@@ -6507,7 +6507,7 @@ pub(crate) fn off_line() -> bool {
 /// flight in the line as given to the queue already (`line().target`,
 /// [`QUEUE_ORDER`]), which a published one is not until it is sent.
 ///
-/// Ported from Biskwit/VIctory-reloaded (commit d5bd9d8, "perf(host): prepare
+/// Ported from Biskwit and contributors (commit d5bd9d8, "perf(host): prepare
 /// a submission while one is sent", GPL-3.0-or-later), where it is on by
 /// default; here it is off until measured on more machines. It was also
 /// carried, off by default, in Keel62155/VIctoryUnified.
@@ -7644,7 +7644,7 @@ fn stale_of(
 /// host as one (`DARNER_JOIN_PARTS=<n>`; off by default, 1; `DARNER_JOIN_LISTS`,
 /// 48).
 ///
-/// The idea is fxceless/victory-fork's, commit 39731795 (GPL-3.0-or-later, as
+/// The idea is fxceless's, commit 39731795 (GPL-3.0-or-later, as
 /// this): the title's lists wait for memory values, which cuts a frame into
 /// some 29 parts, each prepared on its own: the write watch asked, the heaps'
 /// records, the title's bytes under the flights' writes, a list that sends
@@ -7982,7 +7982,7 @@ fn lands_before_remap() -> bool {
 /// addresses too). `DARNER_LAND_BEFORE_REMAP=0` turns it off
 /// ([`lands_before_remap`]).
 ///
-/// Ported from Steenax6/VIctory-NVID 20315a5. From a thread of the title's
+/// Ported from Steenax6 and contributors 20315a5. From a thread of the title's
 /// that holds none of our locks, as [`settle_for_fence`] is called; never
 /// from the thread that lands flights, which it waits for.
 pub(crate) fn land_before_remap(address: u64, len: u64) {
@@ -13605,7 +13605,7 @@ impl HostList {
         } else {
             // (`DARNER_ALLOCATOR_TRIM=1`: an old allocator is taken anew
             // here, where it holds nothing that runs; memory stack by
-            // skornuta, skornuta/victory-memory-stack 57fb136, GPL-3.0.)
+            // skornuta, commit 57fb136, GPL-3.0.)
             let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
             let (allocator, made) = &mut *allocator;
             let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[0]);
@@ -14420,7 +14420,7 @@ impl HostList {
         };
         // (`DARNER_ALLOCATOR_TRIM=1`: an old allocator is taken anew here,
         // before the prelude records again; memory stack by skornuta,
-        // skornuta/victory-memory-stack 57fb136, GPL-3.0.)
+        // skornuta and contributors 57fb136, GPL-3.0.)
         let fresh = allocator_refresh(allocator, made, &ALLOCATOR_TRIMS[1]);
         // SAFETY (the closure's): the prelude is not executing (every
         // submission is waited for); the textures are live. A fresh
@@ -15016,7 +15016,7 @@ impl HostList {
     /// zeroed at each submission of the list from the first use after a reset on.
     pub(crate) fn budget(&self) -> Option<(&ID3D12Resource, u64)> {
         // (`DARNER_BUDGET_PACK=1`: a slot of a shared buffer; memory stack by skornuta,
-        // skornuta/victory-memory-stack 57fb136, GPL-3.0.)
+        // skornuta and contributors 57fb136, GPL-3.0.)
         let budget = self.budget.get_or_init(Budget::new).as_ref()?;
         let (buffer, offset) = budget.place();
         let data = budget.data();
@@ -15405,7 +15405,7 @@ impl HostList {
     /// prelude records, each with whether it is the first upload into its
     /// host copy. Their staging buffers are refreshed first (those the
     /// submission's steps left pending). Ported from
-    /// Belobug/VIctory-Belobug-AMD 5d6bd84.
+    /// Belobug and contributors 5d6bd84.
     fn prelude_uploads(&self, batch: &mut Batch) -> Vec<(crate::texture::PreludeUpload, bool)> {
         if !self.has_prelude_uploads.load(Ordering::Relaxed) {
             return Vec::new();
@@ -22284,7 +22284,7 @@ mod spare {
     }
 
     /// A trim frees only what stayed kept through the whole window since the
-    /// last one (memory stack by skornuta, skornuta/victory-memory-stack
+    /// last one (memory stack by skornuta, commit
     /// 57fb136, GPL-3.0).
     #[test]
     fn a_trim_frees_only_what_was_never_asked_for_since_the_last() {

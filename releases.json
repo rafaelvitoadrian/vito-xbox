@@ -68,7 +68,15 @@
     }
   ],
   "refs": [
+    "refs/heads/Test",
+    "refs/heads/bench-kit",
     "refs/heads/main",
+    "refs/heads/no-title-tests",
+    "refs/heads/one-click-tester",
+    "refs/heads/post-merge",
+    "refs/heads/rebar",
+    "refs/heads/task-c1",
+    "refs/heads/xstore-durable-stub",
     "refs/tags/v2026.12.01.01-test",
     "refs/tags/v2026.12.01.02",
     "refs/tags/v2026.12.02.01",

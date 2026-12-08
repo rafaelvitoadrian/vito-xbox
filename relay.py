@@ -77,22 +77,35 @@ class Relay:
             or source.get("guild_id") not in (None, self.source_guild)
             or not message_id(source.get("message_id"))
             or not message_id(message.get("id"))
-            or not message.get("webhook_id")
-            or not (flags & 2) or (flags & 8)
+            or flags & 8
         ):
             return
-        text = message.get("content") or ""
-        link = "(?i:" + re.escape(self.release_prefix) + ")" + re.escape(tag)
-        if not re.search(link + r"(?=$|[\s>?&#)\]])", text):
+
+        snapshots = message.get("message_snapshots") or []
+        if source.get("type") == 1 and source.get("guild_id") == self.source_guild:
+            # Fluxer puts the original announcement and attachment inside the forward.
+            bodies = [snapshot.get("message") or snapshot for snapshot in snapshots]
+        elif message.get("webhook_id") and flags & 2:
+            bodies = [message]
+        else:
             return
-        for attachment in message.get("attachments") or []:
-            if (
-                ATTACHMENT.fullmatch(attachment.get("filename") or "")
-                and message_id(attachment.get("id"))
-                and type(attachment.get("size")) is int
-                and 0 < attachment["size"] <= MAX_SIZE
-            ):
-                yield attachment
+
+        version = re.compile(r"(?<![\w.-])" + re.escape(tag) + r"(?![\w.-])")
+        link = "(?i:" + re.escape(self.release_prefix) + ")" + re.escape(tag)
+        for body in bodies:
+            text = body.get("content") or ""
+            links_release = re.search(link + r"(?=$|[\s>?&#)\]])", text)
+            if not links_release and (body is message or not version.search(text)):
+                continue
+            for attachment in body.get("attachments") or []:
+                name = attachment.get("filename") or ""
+                if (
+                    (ATTACHMENT.fullmatch(name) or name.casefold() == f"darner.{tag}.exe".casefold())
+                    and message_id(attachment.get("id"))
+                    and type(attachment.get("size")) is int
+                    and 0 < attachment["size"] <= MAX_SIZE
+                ):
+                    yield attachment
 
     def verify(self, attachment, sha):
         url = attachment["url"]

@@ -915,7 +915,9 @@ pub fn run(
     // `DARNER_RECORDING_THREADS=6|7|8` (unset: from the machine, 8 from 8 work
     // units, 6 from 6; `=title` or `=5`: the title's own) or
     // `DARNER_TITLE_ASYNC_COMPUTE=0` (off by default): more recording threads,
-    // or the title's async compute off (`subrender`, from CNF-Larp). Before any other hook or patch of the code
+    // or the title's async compute off (`subrender`, from CNF-Larp);
+    // `DARNER_TITLE_ASYNC_COMPUTE=1` (off by default) keeps it on with more
+    // threads (`subrender_async`). Before any other hook or patch of the code
     // after loading: it aims the title's instructions at moved arrays, and a
     // detour's copy of some would not follow.
     #[cfg(windows)]

@@ -66,6 +66,11 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("DARNER_COMPUTE_QUEUE").is_ok_and(|v| v.trim() == "1");
+        // (`DARNER_ASYNC_QUEUE=serial` and `=1` have a compute queue of their own, `super::q2`.)
+        if on && super::q2::on() {
+            tracing::warn!("DARNER_COMPUTE_QUEUE=1 is left off: DARNER_ASYNC_QUEUE has its own compute queue");
+            return false;
+        }
         if on {
             tracing::info!(
                 "the title's compute queues' plain submissions run on a second direct queue (DARNER_COMPUTE_QUEUE=1); \
@@ -155,6 +160,12 @@ impl Ask {
             kept,
             textures,
         }
+    }
+
+    /// The title queue's type, the `KEPT_` bits and the textures
+    /// (`DARNER_ASYNC_QUEUE=1`, `super::q2::Ask`).
+    pub(crate) fn into_parts(self) -> (Option<u32>, u8, Vec<usize>) {
+        (self.kind, self.kept, self.textures)
     }
 
     fn compute(&self) -> bool {
@@ -255,12 +266,20 @@ fn queues() -> Option<&'static Queues> {
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
 
 /// Held from just before the layer puts something on the direct queue to
-/// just after ([`to_queue`]).
-pub(crate) struct Sending(());
+/// just after ([`to_queue`]): counted in [`ACTIVE`], or with
+/// `DARNER_ASYNC_QUEUE` the order of the two queues held
+/// (`super::q2::order_for`; with `=1` the direct queue waits for the
+/// compute queue first).
+pub(crate) struct Sending {
+    counted: bool,
+    _order: Option<super::q2::Order>,
+}
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        if self.counted {
+            ACTIVE.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -272,14 +291,35 @@ impl Drop for Sending {
 /// until no such call is half done, so none lands behind its mark unseen.
 #[inline]
 #[must_use]
+#[track_caller]
 pub(crate) fn to_queue(queue: &ID3D12CommandQueue) -> Option<Sending> {
+    to_queue_as(queue, super::q2::SendKind::Other)
+}
+
+/// [`to_queue`] for the list that brings copies in the card's memory up to
+/// date with their CPU sides and hashes the pieces sent, alone
+/// (`super::q2::SendKind::CardSync`, which `DARNER_Q2_NARROW=layer` orders
+/// apart; as [`to_queue`] otherwise).
+#[inline]
+#[must_use]
+#[track_caller]
+pub(crate) fn to_queue_sync(queue: &ID3D12CommandQueue) -> Option<Sending> {
+    to_queue_as(queue, super::q2::SendKind::CardSync)
+}
+
+#[inline]
+#[track_caller]
+fn to_queue_as(queue: &ID3D12CommandQueue, kind: super::q2::SendKind) -> Option<Sending> {
+    if let Some(order) = super::q2::order_for(queue, kind) {
+        return Some(Sending { counted: false, _order: Some(order) });
+    }
     let q = queues()?;
     if queue.as_raw() as usize != q.main {
         return None;
     }
     ACTIVE.fetch_add(1, Ordering::SeqCst);
     DIRTY.store(true, Ordering::SeqCst);
-    Some(Sending(()))
+    Some(Sending { counted: true, _order: None })
 }
 
 /// Before the mark of a wait for everything on the direct queue: what was

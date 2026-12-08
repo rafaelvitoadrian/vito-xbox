@@ -324,3 +324,60 @@ fn cost_report() {
         eprintln!("{what:<42} {n:>8} {a:>8}");
     }
 }
+
+/// Near-native legacy products (`DARNER_NATIVE_LEGACY`, `emit::native_legacy_bits`): a
+/// legacy product of two root constants (constant-buffer reads, bit 1) is one multiply-add
+/// with the bits, the zero tests and their select without. Translation only (the bits are
+/// not exact: no run on the card).
+#[test]
+fn near_native_bits_take_a_legacy_product_of_constants_as_one_multiply_add() {
+    const V_MUL_LEGACY_F32: u16 = 0x107;
+    let body = vop3(V_MUL_LEGACY_F32, 0, v(1), v(2), 0);
+    let counted = |bits: u32| {
+        crate::emit::with_native_bits(bits, || {
+            census::counting(|| {
+                let shader = build_valu_cs(&body);
+                census::take(&shader.dxil).expect("the module was counted")
+            })
+        })
+    };
+    let (none, constants) = (counted(0), counted(1));
+    assert!(
+        count(&constants, "select") < count(&none, "select"),
+        "selects: {} with the bits, {} without",
+        count(&constants, "select"),
+        count(&none, "select")
+    );
+    assert!(count(&constants, "total") < count(&none, "total"));
+    // Texture reads only (2): the constants are not taken, the test stays.
+    assert_eq!(count(&counted(2), "select"), count(&none, "select"));
+}
+
+/// `DARNER_NATIVE_MAX_MIN=1` on this card: `v_max_f32` and `v_min_f32` of every pair of
+/// floats (zeros of both signs, denormals, NaNs, infinities) store the same bits with the
+/// host's FMax and FMin alone as with the code that orders -0 below +0, and the translation
+/// is shorter. On the card only: WARP need not order the zeros so.
+#[test]
+fn the_cards_maximum_and_minimum_order_the_zeros_as_the_console() {
+    for (what, op) in [("max", V_MAX_F32), ("min", V_MIN_F32)] {
+        let body = vop3(op, 0, v(1), v(2), 0);
+        let cases = cases(2);
+        let made = |on: bool| {
+            crate::emit::with_native_max_min(on, || {
+                census::counting(|| {
+                    let shader = build_valu_cs(&body);
+                    let counts = census::take(&shader.dxil).expect("the module was counted");
+                    (shader, counts)
+                })
+            })
+        };
+        let ((emulated, before), (native, after)) = (made(false), made(true));
+        assert!(count(&after, "total") < count(&before, "total"), "{what}: no shorter");
+        let on_card = |shader: &HostShader| {
+            let mut out = Vec::new();
+            run_cases_on(shader, &cases, &[("hardware", false)], |_, i, _, got| out.push((i, got)));
+            out
+        };
+        assert_eq!(on_card(&native), on_card(&emulated), "{what}: the card's own stores other bits");
+    }
+}

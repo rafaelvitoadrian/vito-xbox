@@ -466,12 +466,11 @@ fn move_texture(list: &crate::host::HostList, e: &Entry) -> Option<Option<D3D12_
     }
     drop(copy);
     // (A state change: for aliased textures, no texel read or written by it.)
-    let Some((texture, before)) =
+    let Some((texture, before, after)) =
         crate::alias_rt::via(crate::alias_rt::Via::Barrier, || list.transition(e.resource, wanted))
     else {
         return Some(None);
     };
-    let after = crate::host::legal_state(texture, wanted);
     if after == before {
         return Some(None);
     }

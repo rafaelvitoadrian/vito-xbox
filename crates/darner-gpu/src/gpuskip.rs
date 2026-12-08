@@ -4,13 +4,13 @@
 //!
 //! - `=<class>[+<class>...]`: those classes left out for the rest of the run (a line every 10 s).
 //! - `=ladder[:<secs>]` (10 s): every class of [`LADDER`] left out, then every `<secs>` one more
-//!   comes back, in that order, until all run; then again from none (12 steps a pass). Two lines a
+//!   comes back, in that order, until all run; then again from none (28 steps a pass). Two lines a
 //!   step: what runs from here, and, once the card meter has read the step's lists, the card's time
 //!   per frame in the title's lists (the frame CSV's `card_lists_ms`, `crate::cardmeter`), the
 //!   first second after the change left out, with the calls left out and the stages' calls a frame.
 //!
 //! - `=drop[:<secs>]` (10 s): everything runs, then one class of [`DROP`] is left out for a step,
-//!   then everything runs again, then the next class is left out (20 steps a pass). A class whose
+//!   then everything runs again, then the next class is left out (40 steps a pass). A class whose
 //!   output others read leaves them its last frame's output (stale, of a real frame), so its own
 //!   cost shows without the others running on nothing (the ladder's producers come back last).
 //!   The clamps are not dropped alone: their indirect commands would go with them.
@@ -23,7 +23,11 @@
 //! dispatches by the render stage of their pipeline, from its programs' names ([`STAGES`], read once
 //! when the pipeline is made). An indirect command whose clamp was left out is left out with it
 //! ([`skip_guarded`]). Our passes that stand in for the title's light (`crate::ambient`) count to
-//! `lighting`, our mirror light (`crate::mirror`) and clears to `other-draws`.
+//! `lighting`, our mirror light (`crate::mirror`) to `other-draws`, the title's clears of render
+//! targets, depth and unordered views to `clears`.
+//!
+//! The card meter's pipeline table (`DARNER_CARD_METER_PIPELINES=1`) sums its card time by the same
+//! render stages ([`stage_name`]), with or without this switch.
 //!
 //! Never left out: fence signals and waits, the title's memory writes and waits, transitions,
 //! timestamps and their resolves, the present and the copy into the swap chain, binds, query resolves,
@@ -56,15 +60,48 @@ pub(crate) enum Class {
     Depth,
     Shadows,
     Gbuffer,
-    /// Every draw of no other stage, clears, mesh dispatches.
+    /// Every draw of no other stage, mesh dispatches.
     OtherDraws,
     Lighting,
     Post,
     /// Every dispatch of no other stage.
     OtherCompute,
+    /// Light drawn as geometry: tiled light materials, light volumes, mirror and studio light.
+    DrawLight,
+    /// Forward-shaded draws: eight-light materials, transmission, glass, hair, mirror resolves.
+    Forward,
+    /// Octahedral impostors.
+    Impostors,
+    /// Decals, decorations and weathering (draws and dispatches).
+    Decals,
+    /// Top-down maps: trail maps, virtual texture writes, map fires, interiors.
+    TopDown,
+    Ui,
+    /// Full-screen copies, down- and upsamples, depth resolves.
+    Blits,
+    /// The title's clears of render targets, depth and unordered views.
+    Clears,
+    /// Particles and effects, coronas, distant lights, fire (draws and dispatches).
+    Particles,
+    /// Water, ocean, wind and fluid simulation (draws and dispatches).
+    Sim,
+    /// Global illumination: probes, irradiance cache, ray binning and gathers.
+    Gi,
+    /// Culling, visibility, depth pyramids, batch building.
+    Culling,
+    /// Skinning, blend shapes, strand and cloth simulation, the small network operations.
+    Skinning,
+    /// Tile and material classification.
+    Classify,
+    /// Sky, clouds, atmosphere, fog and volumetric scattering (draws and dispatches).
+    Sky,
+    /// Clears, resets, indirect arguments, mips, compression and other small dispatches.
+    Args,
 }
 
-const CLASSES: usize = 11;
+const CLASSES: usize = 27;
+// Bit 31 of [`STATE`] is [`ON`].
+const _: () = assert!(CLASSES < 31);
 const ALL: [Class; CLASSES] = [
     Class::OursCopies,
     Class::TitleCopies,
@@ -77,6 +114,22 @@ const ALL: [Class; CLASSES] = [
     Class::Lighting,
     Class::Post,
     Class::OtherCompute,
+    Class::DrawLight,
+    Class::Forward,
+    Class::Impostors,
+    Class::Decals,
+    Class::TopDown,
+    Class::Ui,
+    Class::Blits,
+    Class::Clears,
+    Class::Particles,
+    Class::Sim,
+    Class::Gi,
+    Class::Culling,
+    Class::Skinning,
+    Class::Classify,
+    Class::Sky,
+    Class::Args,
 ];
 const NAMES: [&str; CLASSES] = [
     "ours-copies",
@@ -90,43 +143,104 @@ const NAMES: [&str; CLASSES] = [
     "lighting",
     "post",
     "other-compute",
+    "draw-light",
+    "forward",
+    "impostors",
+    "decals",
+    "top-down",
+    "ui",
+    "blits",
+    "clears",
+    "particles",
+    "sim",
+    "gi",
+    "culling",
+    "skinning",
+    "classify",
+    "sky",
+    "args",
 ];
 
 /// The ladder's order: step 0 leaves all of them out, step n runs the first n.
-const LADDER: [Class; 11] = [
+const LADDER: [Class; CLASSES] = [
     Class::OursCopies,
     Class::TitleCopies,
     Class::Clamps,
     Class::Barriers,
+    Class::Clears,
     Class::Depth,
     Class::Shadows,
     Class::Gbuffer,
+    Class::DrawLight,
+    Class::Forward,
+    Class::Impostors,
+    Class::Decals,
+    Class::TopDown,
+    Class::Ui,
+    Class::Blits,
+    Class::Particles,
+    Class::Sim,
+    Class::Sky,
     Class::OtherDraws,
+    Class::Culling,
+    Class::Skinning,
+    Class::Classify,
+    Class::Gi,
+    Class::Args,
     Class::Lighting,
     Class::Post,
     Class::OtherCompute,
 ];
 
-/// `=drop`'s classes, each left out alone for a step between two steps with everything on.
-const DROP: [Class; 10] = [
+/// `=drop`'s classes, each left out alone for a step between two steps with everything on. Of the
+/// finer classes only the draw ones, the clears, particles and simulation: a compute producer left
+/// out alone breaks its readers (culling, classification, arguments, ...); those are measured by the
+/// card meter's sums by stage (`crate::cardmeter`, `DARNER_CARD_METER_PIPELINES=1`) instead.
+const DROP: [Class; 20] = [
     Class::Depth,
     Class::Shadows,
     Class::Gbuffer,
+    Class::DrawLight,
+    Class::Forward,
+    Class::Impostors,
+    Class::Decals,
+    Class::TopDown,
+    Class::Ui,
+    Class::Blits,
+    Class::Particles,
+    Class::Sim,
     Class::OtherDraws,
     Class::Lighting,
     Class::Post,
     Class::OtherCompute,
+    Class::Clears,
     Class::TitleCopies,
     Class::OursCopies,
     Class::Barriers,
 ];
 
 /// The render stages, whose calls a frame the step lines give.
-const STAGE_CLASSES: [Class; 7] = [
+const STAGE_CLASSES: [Class; 23] = [
     Class::Depth,
     Class::Shadows,
     Class::Gbuffer,
+    Class::DrawLight,
+    Class::Forward,
+    Class::Impostors,
+    Class::Decals,
+    Class::TopDown,
+    Class::Ui,
+    Class::Blits,
+    Class::Clears,
+    Class::Particles,
+    Class::Sim,
+    Class::Sky,
     Class::OtherDraws,
+    Class::Culling,
+    Class::Skinning,
+    Class::Classify,
+    Class::Gi,
+    Class::Args,
     Class::Lighting,
     Class::Post,
     Class::OtherCompute,
@@ -139,20 +253,154 @@ const COMPUTE: u8 = 2;
 /// A pipeline's render stage by its lead program's name (the compute or pixel program; the mesh or
 /// vertex one without a pixel program), as `crate::cardmeter::program_name` reads it: the first rule
 /// with a part the name holds (case counts) wins; none: `other-draws` or `other-compute`. Shadows
-/// come before depth so that a shadow map's depth-only programs count to shadows.
+/// come before depth so that a shadow map's depth-only programs count to shadows; simulation and
+/// skinning before post (`...SecMotion...` skinning, `CompositeSimData...`); forward before the
+/// G-buffer (`PS_Textured_Eight`, `PS_MirrorReflectionDeferred...`); the G-buffer before the decals
+/// (`PS_DeferredDecal`); the finer dispatch classes before the broad `lighting` and `args` rules.
 const STAGES: &[(Class, u8, &[&str])] = &[
-    (Class::Shadows, DRAWS, &["CascadeShadows", "ShadowRender", "ShadowMap", "LocalShadow"]),
-    (Class::Depth, DRAWS | COMPUTE, &["PositionOnly", "LinearDepth", "AlphaPrepass", "ReZ", "DepthOnly"]),
-    (Class::Post, DRAWS | COMPUTE, &["TAA", "Composite", "Bloom", "DOF", "Tonemap", "Exposure", "Motion", "Lens", "PostFX"]),
+    (
+        Class::Shadows,
+        DRAWS,
+        &["CascadeShadows", "ShadowRender", "ShadowMap", "LocalShadow", "SmhCascadeShadow", "CableShadow", "ptfx_PS_shadow"],
+    ),
+    (Class::Shadows, COMPUTE, &["VS_CascadeShadows", "DS_CascadeShadows"]),
+    (
+        Class::Depth,
+        DRAWS | COMPUTE,
+        &["PositionOnly", "LinearDepth", "AlphaPrepass", "ReZ", "DepthOnly", "Prepass_StencilCulling"],
+    ),
+    (
+        Class::Sim,
+        DRAWS | COMPUTE,
+        &[
+            "Water", "Ocean", "FFT", "PowerSpectrum", "SurfaceWave", "Disturb", "Foam", "Ripple", "FlowDirection", "FlowMap",
+            "TurbulentDisplace", "CompositeSimData", "Displacement",
+        ],
+    ),
+    (
+        Class::Sim,
+        COMPUTE,
+        &[
+            "Wind", "Advect", "Timestep", "Projection", "Sweep", "Boundar", "PrecisionVolume", "ExtractHeight", "Divergence",
+            "RainMap", "Wake",
+        ],
+    ),
+    (
+        Class::Skinning,
+        COMPUTE,
+        &[
+            "Skinning", "PosOnlyLod", "PreSkin", "Blendshape", "CachePrev", "PosePosition", "HitDetection", "InstanceRotation",
+            "Strand", "SimGuides", "SimNodes", "Constraint", "PreSim", "StickyLips", "Operation", "Technique", "Accessories",
+            "DeformControl", "VisHair", "GenerateHair", "CrossCardTree",
+        ],
+    ),
+    (
+        Class::Post,
+        DRAWS | COMPUTE,
+        &[
+            "TAA", "Composite", "Bloom", "DOF", "Tonemap", "Exposure", "Motion", "Lens", "PostFX", "HeatHaze", "BrightPass",
+            "CalculateGhosts", "FlareMask", "Glare", "Gaussian", "VelocityFill", "simple_tonemap", "LUT", "Histogram", "Lux",
+            "LuminanceMinMax", "BilateralGrid", "Autofocus",
+        ],
+    ),
+    (
+        Class::DrawLight,
+        DRAWS,
+        &[
+            "TL_PS_", "PS_MIRROR_PBR_", "PS_STUDIOSHOT_", "PSPointLight", "PSSpotLight", "PSCapsuleLight", "PSQuadLight",
+            "PS_AreaLight", "light_proxy", "PS_SSSResolve", "ps_mirror_volumetric",
+        ],
+    ),
+    (
+        Class::Forward,
+        DRAWS,
+        &[
+            "Textured_Eight", "AlphaTransmission", "BreakableGlass", "HairStrand", "HairCopy", "MirrorReflection",
+            "ResolveMirror", "ResolvePortal",
+        ],
+    ),
+    (Class::Impostors, DRAWS, &["PS_Octa"]),
     (
         Class::Gbuffer,
         DRAWS,
         &["Deferred", "GBuffer", "PS_Textured", "PS_PuddleDetect", "PS_Vehicle", "PS_Ped", "PS_PropFoliage"],
     ),
     (
+        Class::Particles,
+        DRAWS | COMPUTE,
+        &[
+            "ptfx_", "Particle", "Emit_", "EmitCounts", "Vfx", "GpuSorting", "AttachMesh", "Fire", "PS_corona",
+            "PS_DistantLights", "PS_DistantQuadLodLights", "PS_DistantWindowEmissives", "HorizonVehicleLight",
+        ],
+    ),
+    (Class::Decals, DRAWS | COMPUTE, &["Decal", "Decoration", "Weathering", "WindshieldWiper"]),
+    (
+        Class::TopDown,
+        DRAWS | COMPUTE,
+        &["TrailMap", "Trailmap", "Trail_", "TopDown", "top_down", "PS_draw", "VirtualTextureWrite", "MapFires", "InteriorDraw"],
+    ),
+    (
+        Class::Ui,
+        DRAWS | COMPUTE,
+        &[
+            "FTex", "FVertex", "FText", "FSolid", "FSwatch", "Bink", "Minimap", "GPSDraw", "FOW", "DrawRounded",
+            "PS_DrawMask", "OutlinesRender", "MapBG", "default_ps_tex", "sga_dr_ps", "UIOverlay",
+        ],
+    ),
+    (
+        Class::Blits,
+        DRAWS,
+        &[
+            "Blit", "Copy", "Downsample", "Upsample", "srgb_write", "PS_Clear", "ResolveDepth", "RemapDepth", "Luminance",
+            "PS_Passthrough", "DilateMask", "FogBlur", "FogColor", "FogVolumeProxy",
+        ],
+    ),
+    (
+        Class::Sky,
+        DRAWS | COMPUTE,
+        &[
+            "Sky", "Cloud", "Atmosphere", "AerialPerspective", "Fog", "Scattering", "Transmittance", "Volumetric", "Raymarch",
+            "ps_moon", "ps_stars", "ps_sun",
+        ],
+    ),
+    (
+        Class::Gi,
+        COMPUTE,
+        &[
+            "Primary_", "IrradianceCache", "ScreenProbe", "FinalGather", "Gather_Classified", "GatherVBuffer", "GatherAlpha",
+            "RayBudgeting", "RayBin", "ShaderBin", "RayMiss", "RaytraceVBuffer", "RayPrePass", "ResolveScreenSpace",
+            "GenerateRayCoords", "RayTile", "ClearRay", "Disocclusion", "ShadingChange", "ApplyCombinedDeferred", "Diffusion",
+            "TemporalResolve1_", "TemporalResolve2_", "BentCones", "SpatialFilter", "LightMix", "AmbientMap", "InsideGeometry",
+        ],
+    ),
+    (
+        Class::Classify,
+        COMPUTE,
+        &[
+            "Classif", "MaterialTiles", "MaterialMasks", "material_tiles", "Tiling_", "TileArg", "ResetTiles", "ShadowTile",
+            "ShadowUnifiedClear", "ResolveToGBufferTiled", "HairTile",
+        ],
+    ),
+    (
+        Class::Culling,
+        COMPUTE,
+        &[
+            "BatchCull", "Cull", "InitCounts", "CulledMeshlet", "BatchCSCull", "PackInstances", "DrawBatch", "DepthPyramid",
+            "CollectTriangles", "SurfacePrimitives", "ComputeList", "Visibility",
+        ],
+    ),
+    (
         Class::Lighting,
         COMPUTE,
         &["Gather", "ScreenProbes", "Lighting", "Light", "Shadow", "Classif", "Raymarch", "Volumetric"],
+    ),
+    (
+        Class::Args,
+        COMPUTE,
+        &[
+            "Clear", "Reset", "InitFrame", "Args", "Mip", "Compress", "Copy", "Blit", "Downsample", "Upscale",
+            "AlphTransmission", "AlphaTransmission", "DepthProcessing", "MinMax", "Scan", "Reduc",
+        ],
     ),
 ];
 
@@ -197,6 +445,12 @@ fn stage_by_name(name: Option<&str>, compute: bool) -> Class {
             .map(|(class, ..)| *class)
     })
     .unwrap_or(if compute { Class::OtherCompute } else { Class::OtherDraws })
+}
+
+/// The name of the render stage of a pipeline whose lead program is named `lead` (a dispatch with
+/// `compute`), for the card meter's sums by stage (`crate::cardmeter`).
+pub(crate) fn stage_name(lead: &str, compute: bool) -> &'static str {
+    stage_by_name(Some(lead), compute).name()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -608,10 +862,34 @@ mod tests {
         assert_eq!(drop_mask(drop_step(0)), 0);
         assert_eq!(drop_mask(drop_step(1)), Class::Depth.bit());
         assert_eq!(drop_mask(drop_step(2)), 0);
-        assert_eq!(drop_mask(drop_step(19)), Class::Barriers.bit());
-        assert_eq!(drop_step(20), 0);
+        assert_eq!(drop_mask(drop_step(33)), Class::Clears.bit());
+        assert_eq!(drop_mask(drop_step(39)), Class::Barriers.bit());
+        assert_eq!(drop_step(40), 0);
         // Never the clamps alone: their indirect commands would go with them.
         assert!(!DROP.contains(&Class::Clamps));
+        // Nor a compute producer of the finer classes: its readers would break.
+        for producer in [Class::Gi, Class::Culling, Class::Skinning, Class::Classify, Class::Sky, Class::Args] {
+            assert!(!DROP.contains(&producer));
+        }
+        // Each once.
+        assert!(DROP.iter().all(|c| DROP.iter().filter(|d| *d == c).count() == 1));
+    }
+
+    #[test]
+    fn the_step_lines_give_every_render_stage() {
+        let stages = ALL.iter().filter(|c| STAGE_CLASSES.contains(c)).count();
+        // All but our copies, the title's copies, the clamps and the barriers.
+        assert_eq!(stages, CLASSES - 4);
+        assert_eq!(STAGE_CLASSES.len(), stages);
+    }
+
+    #[test]
+    fn every_class_has_its_own_bit_and_name() {
+        assert!(ALL.iter().enumerate().all(|(i, c)| *c as usize == i));
+        assert_eq!(ALL.iter().fold(0, |m, c| m | c.bit()).count_ones() as usize, CLASSES);
+        assert_eq!(ALL.iter().fold(0, |m, c| m | c.bit()) & ON, 0);
+        assert!(ALL.iter().all(|c| Class::parse(c.name()) == Some(*c)));
+        assert_eq!(parse("top-down+clears"), Some(Mode::Fixed(Class::TopDown.bit() | Class::Clears.bit())));
     }
 
     #[test]
@@ -621,11 +899,15 @@ mod tests {
         assert_eq!(ladder_mask(ladder_step(1)), every & !Class::OursCopies.bit());
         assert_eq!(ladder_mask(ladder_step(3)) & Class::Clamps.bit(), 0);
         assert_ne!(ladder_mask(ladder_step(3)) & Class::Barriers.bit(), 0);
-        assert_eq!(ladder_mask(ladder_step(11)), 0);
-        assert_eq!(ladder_step(12), 0);
-        assert_eq!(ladder_mask(ladder_step(13)), every & !Class::OursCopies.bit());
-        // Every class is in the ladder.
+        // The clears come back right after the barriers, before every stage.
+        assert_eq!(ladder_mask(ladder_step(5)) & Class::Clears.bit(), 0);
+        assert_ne!(ladder_mask(ladder_step(5)) & Class::Depth.bit(), 0);
+        assert_eq!(ladder_mask(ladder_step(27)), 0);
+        assert_eq!(ladder_step(28), 0);
+        assert_eq!(ladder_mask(ladder_step(29)), every & !Class::OursCopies.bit());
+        // Every class is in the ladder, once.
         assert_eq!(every, ALL.iter().fold(0, |m, c| m | c.bit()));
+        assert_eq!(LADDER.len(), CLASSES);
         assert_eq!(running(0), "none");
         assert_eq!(running(2), "ours-copies+title-copies");
         // A clamp comes back before every stage its commands are of.
@@ -654,9 +936,51 @@ mod tests {
         assert_eq!(stage_by_name(Some("CS_ShadowRenderTiledCascades"), true), Class::Lighting);
         assert_eq!(stage_by_name(Some("CS_TAA_Resolve"), true), Class::Post);
         assert_eq!(stage_by_name(Some("PS_Bloom"), false), Class::Post);
-        assert_eq!(stage_by_name(Some("CS_Skinning"), true), Class::OtherCompute);
-        assert_eq!(stage_by_name(Some("PS_Sky"), false), Class::OtherDraws);
+        assert_eq!(stage_by_name(Some("CS_Skinning"), true), Class::Skinning);
+        assert_eq!(stage_by_name(Some("PS_Sky"), false), Class::Sky);
         assert_eq!(stage_by_name(None, true), Class::OtherCompute);
+        assert_eq!(stage_by_name(Some("PS_RenderFaces"), false), Class::OtherDraws);
         assert_eq!(Class::from_u8(Class::Lighting as u8), Class::Lighting);
+        assert_eq!(Class::from_u8(Class::Args as u8), Class::Args);
+        assert_eq!(stage_by_name(Some("TL_PS_PBR_MATERIAL_STANDARD"), false), Class::DrawLight);
+        assert_eq!(stage_by_name(Some("PS_Textured_Eight"), false), Class::Forward);
+        assert_eq!(stage_by_name(Some("PS_MirrorReflectionDeferredTextured"), false), Class::Forward);
+        assert_eq!(stage_by_name(Some("PS_OctaTint"), false), Class::Impostors);
+        assert_eq!(stage_by_name(Some("ptfx_PS_nolocallights"), false), Class::Particles);
+        assert_eq!(stage_by_name(Some("ptfx_PS_shadow_alphathreshold"), false), Class::Shadows);
+        assert_eq!(stage_by_name(Some("PS_TiledWeathering_WEATHERING_TILETYPE_ID_WET"), false), Class::Decals);
+        assert_eq!(stage_by_name(Some("PS_RasterizeWaterVolumeExposedSurface"), false), Class::Sim);
+        assert_eq!(stage_by_name(Some("PS_draw_screen_space"), false), Class::TopDown);
+        assert_eq!(stage_by_name(Some("PS_TrailMapBlitForReadBackNonFiltered"), false), Class::TopDown);
+        assert_eq!(stage_by_name(Some("FTexTGCxformEAlpha"), false), Class::Ui);
+        assert_eq!(stage_by_name(Some("PS_UpsampleCopy"), false), Class::Blits);
+        assert_eq!(stage_by_name(Some("PS_HeatHaze"), false), Class::Post);
+        // The dispatches: the finer classes before the broad light and argument rules, skinning
+        // before post's `Motion`, particles before light.
+        assert_eq!(stage_by_name(Some("CS_BatchCullMeshlets"), true), Class::Culling);
+        assert_eq!(stage_by_name(Some("CS_BatchCullMeshlets_ParaboloidShadows"), true), Class::Culling);
+        assert_eq!(stage_by_name(Some("CS_InitDepthPyramid4x4"), true), Class::Culling);
+        assert_eq!(stage_by_name(Some("CS_HorizonVehicleLightCulling"), true), Class::Particles);
+        assert_eq!(stage_by_name(Some("CS_BatchCullPreSkinnedMeshlets"), true), Class::Skinning);
+        assert_eq!(stage_by_name(Some("CSComputeSkinningPedSecMotionVelocity"), true), Class::Skinning);
+        assert_eq!(stage_by_name(Some("CS_InterpolateStrands"), true), Class::Skinning);
+        assert_eq!(stage_by_name(Some("ptfx_CS_LightingEmissiveAmbientSprite"), true), Class::Particles);
+        assert_eq!(stage_by_name(Some("CS_UpdateSkinnedAttachMeshParticles"), true), Class::Particles);
+        assert_eq!(stage_by_name(Some("CS_InverseFFT_X"), true), Class::Sim);
+        assert_eq!(stage_by_name(Some("CS_CompositeSimDataIntoOutputTexture0101"), true), Class::Sim);
+        assert_eq!(stage_by_name(Some("CS_IrradianceCache_Shade"), true), Class::Gi);
+        assert_eq!(stage_by_name(Some("CS_ClassifyTilesOptimised_v2"), true), Class::Classify);
+        assert_eq!(stage_by_name(Some("CS_SkyView"), true), Class::Sky);
+        // (Post's `LUT` comes first.)
+        assert_eq!(stage_by_name(Some("CS_SkyAtmosphereLUT"), true), Class::Post);
+        assert_eq!(stage_by_name(Some("CS_ClusterLightsWorldSpace"), true), Class::Lighting);
+        assert_eq!(stage_by_name(Some("CS_ResetIndirectArgs"), true), Class::Args);
+        assert_eq!(stage_by_name(Some("CS_CopyDepth"), true), Class::Args);
+        assert_eq!(stage_by_name(Some("MSTS_VS_CascadeShadows_draw_PNTriTexture"), true), Class::Shadows);
+        // The draw-only rules hold for no dispatch, the dispatch-only ones for no draw.
+        assert_eq!(stage_by_name(Some("CS_Textured_Eight"), true), Class::OtherCompute);
+        assert_eq!(stage_by_name(Some("PS_Cull"), false), Class::OtherDraws);
+        assert_eq!(stage_name("CS_Tree_BatchCull", true), "culling");
+        assert_eq!(stage_name("?", false), "other-draws");
     }
 }

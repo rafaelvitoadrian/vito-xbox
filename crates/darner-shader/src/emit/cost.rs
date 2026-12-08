@@ -10,6 +10,7 @@
 //! | `DARNER_MINMAX_NONZERO` | the test for two zeros in a maximum or minimum is left out where one operand is a constant that is not zero |
 //! | `DARNER_MED3_CLAMP` | the median of a value and two constants is a clamp |
 //! | `DARNER_LEGACY_MUL_FORMS` (off unless `1`) | a legacy product (`0 × anything = +0`) of a value with itself is a plain product; of a value and a finite constant of size over 1, a plain product plus +0 |
+//! | `DARNER_LEGACY_FMA` (off unless `1`) | hosts other than RDNA: a legacy product with a nonzero finite constant factor or two provably finite factors is one `FMad` of them and +0; with one provably finite factor, that factor's zero test alone before it; of a value with itself, a plain product |
 //! | `DARNER_LEGACY_MIN` (off unless `1`) | only reached on AMD RDNA hosts (`host_rdna() & LEGACY`, or `DARNER_HOST_RDNA=1`): the legacy multiply tests `min(|a|, |b|) == 0` for every factor pair, the form Mesa folds into one `v_mul_dx9_zero_f32`, and the zero is +0. Off: the form of `trustno1/main`, where one factor known finite is tested alone, and the product of a zero and a finite value may be -0 |
 //!
 //! Rewrites that would leave out denormal flushes of values that cannot be
@@ -41,22 +42,33 @@ pub(crate) enum Rewrite {
     /// part of the fingerprint like every switch here. From lobomfz and contributors PR #257
     /// (Jojonobody2).
     LegacyMin = 8,
+    /// Hosts other than RDNA: the legacy product by [`legacy_fma_form`], one multiply-add of
+    /// the two factors and `+0` (DXIL `FMad`, which the driver fuses) where a factor is a
+    /// nonzero finite constant or both are provably finite ([`super::bitcode::Module::bounded`]),
+    /// a plain product of a value with itself, and the zero test of the provably finite factor
+    /// alone before such a multiply-add where only one is. Exact where `FMad` is fused: the
+    /// fused `a × b + 0` is `+0` where the exact product is 0 and the IEEE product rounded once
+    /// elsewhere, its sign kept on underflow (`oracle64::legacy_fma_forms_are_exact`). Unfused,
+    /// only the sign of a product that underflows to 0 can differ. Off by default
+    /// (`DARNER_LEGACY_FMA=1` on) until a game run has compared pictures.
+    LegacyFma = 16,
 }
 
 /// Every rewrite.
 #[cfg(test)]
-pub(crate) const ALL: u32 = 15;
+pub(crate) const ALL: u32 = 31;
 
 /// The switches, by rewrite.
-const SWITCHES: [(Rewrite, &str); 4] = [
+const SWITCHES: [(Rewrite, &str); 5] = [
     (Rewrite::MinMaxNonzero, "DARNER_MINMAX_NONZERO"),
     (Rewrite::Med3Clamp, "DARNER_MED3_CLAMP"),
     (Rewrite::LegacyMulForms, "DARNER_LEGACY_MUL_FORMS"),
     (Rewrite::LegacyMin, "DARNER_LEGACY_MIN"),
+    (Rewrite::LegacyFma, "DARNER_LEGACY_FMA"),
 ];
 
 /// The rewrites off unless their switch is `1` (the others are on unless `0`).
-const OFF_BY_DEFAULT: u32 = Rewrite::LegacyMulForms as u32 | Rewrite::LegacyMin as u32;
+const OFF_BY_DEFAULT: u32 = Rewrite::LegacyMulForms as u32 | Rewrite::LegacyMin as u32 | Rewrite::LegacyFma as u32;
 
 /// The rewrites on, as a set of [`Rewrite`] bits, by the environment.
 fn from_environment() -> u32 {
@@ -97,6 +109,41 @@ pub(crate) fn legacy_mul_form(on: bool, same: bool, constant: Option<f32>) -> Le
     match constant {
         Some(k) if k.is_finite() && k.abs() > 1.0 => LegacyForm::PlusZero,
         _ => LegacyForm::Tested,
+    }
+}
+
+/// What [`Rewrite::LegacyFma`] lowers the legacy product `a × b` to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FmaForm {
+    /// The rewrite does not apply: the other forms decide.
+    No,
+    /// A plain product (`a` and `b` are one value).
+    Plain,
+    /// `FMad(a, b, +0)`.
+    Fma,
+    /// `a == 0 ? +0 : FMad(a, b, +0)` (`a` provably finite, `b` not).
+    TestA,
+    /// The same with `b` tested.
+    TestB,
+}
+
+/// See [`FmaForm`]: `on`: whether the rewrite is; `same`: the factors are one value;
+/// `ka`, `kb`: the factors' constants; `fa`, `fb`: whether each is provably finite.
+pub(crate) fn legacy_fma_form(on: bool, same: bool, ka: Option<f32>, kb: Option<f32>, fa: bool, fb: bool) -> FmaForm {
+    if !on {
+        return FmaForm::No;
+    }
+    if same {
+        return FmaForm::Plain;
+    }
+    let nonzero = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k != 0.0);
+    if nonzero(ka) || nonzero(kb) || fa && fb {
+        return FmaForm::Fma;
+    }
+    match (fa, fb) {
+        (true, _) => FmaForm::TestA,
+        (_, true) => FmaForm::TestB,
+        _ => FmaForm::No,
     }
 }
 
@@ -170,11 +217,11 @@ mod tests {
         // (the tests run without the switches set)
         assert_eq!(from_environment(), ALL & !OFF_BY_DEFAULT);
         let one = |name: &str| {
-            (name == "DARNER_LEGACY_MUL_FORMS" || name == "DARNER_LEGACY_MIN").then(|| std::ffi::OsString::from("1"))
+            (name == "DARNER_LEGACY_MUL_FORMS" || name == "DARNER_LEGACY_MIN" || name == "DARNER_LEGACY_FMA").then(|| std::ffi::OsString::from("1"))
         };
         assert_eq!(from_values(one), ALL);
         let min = |name: &str| (name == "DARNER_LEGACY_MIN").then(|| std::ffi::OsString::from("1"));
-        assert_eq!(from_values(min), ALL & !(Rewrite::LegacyMulForms as u32));
+        assert_eq!(from_values(min), ALL & !(Rewrite::LegacyMulForms as u32 | Rewrite::LegacyFma as u32));
         let zero = |name: &str| (name == "DARNER_LEGACY_MUL_FORMS").then(|| std::ffi::OsString::from("0"));
         assert_eq!(from_values(zero), ALL & !OFF_BY_DEFAULT);
         with(Rewrite::Med3Clamp as u32, || {

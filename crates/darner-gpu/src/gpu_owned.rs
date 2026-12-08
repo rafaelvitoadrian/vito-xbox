@@ -508,19 +508,23 @@ fn wait_host(value: u64) {
     let Some(fence) = HOST_FENCE.get() else {
         return;
     };
+    // (`DARNER_FRAME_BESIDE=2`: never on a held piece.)
+    crate::host::q2::release_for_value(value);
     // SAFETY: our fence and a fresh event, given back after the wait.
     unsafe {
-        if fence.GetCompletedValue() >= value {
-            return;
+        if fence.GetCompletedValue() < value {
+            let Ok(event) = CreateEventW(None, false, false, None) else {
+                return;
+            };
+            if fence.SetEventOnCompletion(value, event).is_ok() {
+                let _ = WaitForSingleObject(event, INFINITE);
+            }
+            let _ = CloseHandle(event);
         }
-        let Ok(event) = CreateEventW(None, false, false, None) else {
-            return;
-        };
-        if fence.SetEventOnCompletion(value, event).is_ok() {
-            let _ = WaitForSingleObject(event, INFINITE);
-        }
-        let _ = CloseHandle(event);
     }
+    // `DARNER_ASYNC_QUEUE=1`: and for what of the submission ran on the
+    // compute queue (the call blocks without an event).
+    crate::host::q2::wait_compute(value, windows::Win32::Foundation::HANDLE::default());
 }
 
 /// Gives every view of the block its old protection back.

@@ -96,6 +96,12 @@ impl Lower<'_> {
             return Some(bounds);
         }
         let bias = self.view_bias(h, src)?;
+        if view_end_bound() {
+            // (the host view ends where the console's does: no size is read; the second value is unused)
+            let unused = self.s.m.i32(0);
+            self.view_bounds.insert(h, (bias, unused));
+            return Some((bias, unused));
+        }
         let &ViewSlot { physical, twin, props, per_lane, .. } = self.view_slots.get(&h)?;
         // AMD drivers can crash when size and accesses share a uniform heap handle.
         let query = if per_lane { h } else { self.size_heap_handle(physical, props, twin) };
@@ -117,6 +123,19 @@ impl Lower<'_> {
         let delta_word = self.s.m.i32(delta);
         let byte = if delta == 0 { addr } else { self.s.m.bin(c, Bin::Add, addr, delta_word) };
         let Some((bias, logical)) = bounds else { return byte };
+        if view_end_bound() {
+            // `DARNER_VIEW_END_BOUND`: the card's own bound check of the view, which ends where the
+            // console's does; the minimum keeps an address past the last 16 bytes of 4 GiB from
+            // wrapping into the prefix (it stays past any view, as `VIEW_START_OUTSIDE` does).
+            let low = self.s.m.int_k(byte).is_some_and(|(_, k)| (k as u32) < VIEW_START_OUTSIDE);
+            let kept = if low {
+                byte
+            } else {
+                let outside = self.s.m.i32(VIEW_START_OUTSIDE);
+                self.s.op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[byte, outside])
+            };
+            return self.s.m.bin(c, Bin::Add, kept, bias);
+        }
         let zero = self.s.m.i32(0);
         let width = self.s.m.i32(delta + size);
         let long_enough = self.s.m.cmp(c, pred::IUGE, logical, width);
@@ -134,4 +153,15 @@ impl Lower<'_> {
         let bounds = self.view_bounds(h, src);
         self.view_byte(bounds, addr, 0, size)
     }
+}
+
+/// `DARNER_VIEW_END_BOUND=1` (off): a raw view whose console start lies inside 16 bytes is made
+/// from the 16-byte boundary below it to the console view's end (`darner_gpu`'s
+/// `descriptor::host::viewstart::window`), so an access past the console view's end is past
+/// the host view's too and the card's own bound check gives 0: an access is moved by the
+/// prefix and nothing else, with no size read and no compare. Differs from the checked form
+/// only for an access that lies partly past the end (the card's rule instead of all zeros).
+pub(in crate::emit) fn view_end_bound() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_VIEW_END_BOUND").is_some_and(|v| v == "1"))
 }

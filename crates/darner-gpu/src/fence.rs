@@ -177,6 +177,9 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     }
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::timeline::told("an event asked for", this as usize, value);
+    // (`DARNER_FRAME_BESIDE=2`: the title waits; what is held goes.)
+    #[cfg(windows)]
+    crate::host::q2::hold::title_queue_call(true);
     if event.is_null() {
         drop(waiters);
         return block_until(this, value);

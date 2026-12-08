@@ -653,7 +653,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // `crate::resource::alias_share`): nothing to copy, and the list's
     // barriers for either texture move that one copy.
     if crate::resource::alias_share()
-        && let (Some(a), Some(b)) = (crate::resource::host_copy(placed), crate::resource::host_copy(source))
+        && let (Some(a), Some(b)) = (crate::resource::look_copy(placed), crate::resource::look_copy(source))
     {
         if Arc::ptr_eq(&a, &b) {
             return true;
@@ -677,9 +677,11 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     }
     // (All of its levels: the copy is level by level.)
     crate::resource::want_level(placed, 0);
+    // (`DARNER_FRAME_TWINS=1`: the copies the list uses; the list's states
+    // move the same ones.)
     let (Some(to), Some(from)) = (
-        crate::resource::host_resource(placed),
-        crate::resource::host_resource(source),
+        crate::resource::host_resource_in(placed, list),
+        crate::resource::host_resource_in(source, list),
     ) else {
         return false;
     };
@@ -795,8 +797,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // The source's first use in the list records nothing (its prelude
     // brings it to the state); a use in another way since the last copy
     // shows as a change of state.
-    let before = list.transition(source, COPY_SOURCE).map(|(texture, before)| {
-        let state = crate::host::legal_state(texture, COPY_SOURCE);
+    let before = list.transition(source, COPY_SOURCE).map(|(texture, before, state)| {
         let barrier = crate::host::transition(
             texture,
             D3D12_RESOURCE_STATES(before as i32),

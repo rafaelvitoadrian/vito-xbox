@@ -2408,6 +2408,11 @@ impl Hooks {
             }
             c.site("subrender.particles.alloc", &s.particles.alloc);
             c.site("subrender.particles.free", &s.particles.free);
+            if let Some(a) = &s.async_slots {
+                for (name, site) in a.sites() {
+                    c.site(&format!("subrender.async_slots.{name}"), site);
+                }
+            }
         }
         // `mov r8d, 10h`: the pool alignment of each constant-buffer upload
         // (`DARNER_CBV_ALIGN` makes it 100h, after this has been read).

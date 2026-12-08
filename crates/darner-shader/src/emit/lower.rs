@@ -52,6 +52,7 @@ pub(super) mod int_image;
 pub(super) mod uint_view;
 pub(crate) mod keep_old;
 pub(crate) mod lds_batch;
+pub(super) mod prepass;
 
 type Why = &'static str;
 
@@ -78,6 +79,9 @@ enum Val {
 
 pub(crate) struct Lowered {
     pub dxil: Vec<u8>,
+    /// A mesh program lowered as its compute twin (`DARNER_MESH_PREPASS=1`): what its thin
+    /// mesh program is made of ([`prepass::Thin`]).
+    pub prepass: Option<prepass::Thin>,
     /// Bit n: immediate sampler n is a comparison sampler.
     pub cmp_samplers: u64,
     pub root_cbvs: Vec<u8>,
@@ -798,6 +802,13 @@ struct Lower<'a> {
     table_cbv_plan: Option<HashMap<(u8, u32), u32>>,
     /// Of those, the ones read so, with their registers, in the order first read.
     table_cbvs: Vec<super::TableCbv>,
+    /// `DARNER_MESH_PREPASS=1`: the mesh program lowered as its compute twin, which stores its
+    /// outputs to a record ([`prepass`]); `None` for every other lowering.
+    prepass: Option<prepass::Twin>,
+    /// The mesh program lowered as its twin's dual thin program, which copies a group's record
+    /// where there is one and does its own work otherwise ([`prepass::as_dual`]); `None` for
+    /// every other lowering.
+    dual: Option<prepass::Dual>,
 }
 
 /// One look in the directory of title memory ([`Lower::memory_near`]): what
@@ -1270,8 +1281,10 @@ pub fn sampled_marks_on() -> bool {
 /// ([`super::hw_rt_triangles_only`], from `DARNER_HW_RT` and `DARNER_HW_RT_HOST`), and the
 /// AMD lowering switches as this host takes them ([`super::loop_exit`] bit 0,
 /// [`super::join_edges`] bit 1: their default follows the host's vendor, which the switches'
-/// names in the key do not see).
-pub fn host_settings() -> [u32; 7] {
+/// names in the key do not see), and whether the hardware's maximum and minimum take the host's
+/// FMax and FMin as they are ([`super::native_max_min`]: under `DARNER_NATIVE_MAX_MIN=auto` the
+/// card's own answer, which the switch's value in the key does not see).
+pub fn host_settings() -> [u32; 8] {
     [
         host_max_wave(),
         super::shader::view_heap_limit(),
@@ -1280,6 +1293,7 @@ pub fn host_settings() -> [u32; 7] {
         u32::from(super::shader::table_buffers()),
         u32::from(super::hw_rt_triangles_only()),
         u32::from(super::loop_exit()) | u32::from(super::join_edges()) << 1,
+        u32::from(super::native_max_min()),
     ]
 }
 
@@ -2075,6 +2089,8 @@ impl<'a> Lower<'a> {
                 alloc_region.clear();
             }
         }
+        let prepass = prepass::Twin::wanted(&s);
+        let dual = prepass::Dual::wanted(&s);
         Lower {
             s,
             x,
@@ -2271,6 +2287,8 @@ impl<'a> Lower<'a> {
             },
             lds_batch: None,
             cube_arrays: cube_arrays(p, x.res),
+            prepass,
+            dual,
         }
     }
 
@@ -2979,6 +2997,9 @@ impl<'a> Lower<'a> {
         if self.s.pixel && PIXEL_MASK.get() {
             self.pixel_mask().map_err(|w| unsupported(0, w))?;
         }
+        if self.prepass.is_some() {
+            self.twin_takes().map_err(|w| unsupported(0, w))?;
+        }
         if let Some(mesh) = self.s.mesh {
             self.mesh_prologue(mesh).map_err(|w| unsupported(0, w))?;
             self.block[order[0]] = Some(self.cur);
@@ -3116,9 +3137,19 @@ impl<'a> Lower<'a> {
         {
             self.s.flags |= flags::EARLY_DEPTH_STENCIL;
         }
-        super::mesh_link::apply(&mut self.s);
+        // (the compute twin is no mesh program: its signatures go with its thin mesh program)
+        let prepass = match self.prepass.is_some() {
+            true => Some(self.twin_finish().map_err(|w| unsupported(0, w))?),
+            false => {
+                // (the dual's copy writes what the program's work writes, linked with it)
+                self.dual_finish().map_err(|w| unsupported(0, w))?;
+                super::mesh_link::apply(&mut self.s);
+                None
+            }
+        };
         tablebuf::note(self.table_sites);
         Ok(Lowered {
+            prepass,
             wave_size,
             #[cfg(test)]
             table_buffers: self.table_sites,
@@ -5083,8 +5114,28 @@ impl<'a> Lower<'a> {
             let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
             return self.s.m.select(c, z, zero, m);
         }
-        let m = self.s.m.bin(c, Bin::Mul, a, b);
         let zero = self.s.m.f32(0);
+        // `DARNER_LEGACY_FMA` (off): see `cost::Rewrite::LegacyFma`. With near-native bits
+        // (`DARNER_NATIVE_LEGACY`, `DARNER_NATIVE_OF`: `emit::native_legacy_bits`) the factors
+        // those bits take as finite count as proved.
+        let native = super::translating_native_legacy();
+        if super::cost::on(super::cost::Rewrite::LegacyFma) || native != 0 {
+            let (ka, kb) = (self.s.m.float_k(a), self.s.m.float_k(b));
+            let finite = |l: &Self, x: V| l.s.m.bounded(x, 12).is_some() || native != 0 && l.s.m.assumed_finite(x, native, 8);
+            let (fa, fb) = (finite(self, a), finite(self, b));
+            match super::cost::legacy_fma_form(true, a == b, ka, kb, fa, fb) {
+                super::cost::FmaForm::No => {}
+                super::cost::FmaForm::Plain => return self.s.m.bin(c, Bin::Mul, a, b),
+                super::cost::FmaForm::Fma => return self.fmad(a, b, zero),
+                form @ (super::cost::FmaForm::TestA | super::cost::FmaForm::TestB) => {
+                    let tested = if form == super::cost::FmaForm::TestA { a } else { b };
+                    let m = self.fmad(a, b, zero);
+                    let z = self.s.m.cmp(self.cur, pred::OEQ, tested, zero);
+                    return self.s.m.select(self.cur, z, zero, m);
+                }
+            }
+        }
+        let m = self.s.m.bin(c, Bin::Mul, a, b);
         let constant = self.s.m.float_k(a).or_else(|| self.s.m.float_k(b));
         match super::cost::legacy_mul_form(super::cost::on(super::cost::Rewrite::LegacyMulForms), a == b, constant) {
             super::cost::LegacyForm::Plain => return m,
@@ -6236,8 +6287,12 @@ impl<'a> Lower<'a> {
             self.s.m.i32(mesh.max_vertices),
             self.s.m.i32(mesh.max_primitives),
         );
-        self.s
-            .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        if self.prepass.is_some() {
+            self.twin_counts(v, p);
+        } else {
+            self.s
+                .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        }
         let flat = self.mesh_thread();
         let z = self.s.m.i32(0);
         // Every primitive of the declared count starts culled, also those
@@ -6256,22 +6311,31 @@ impl<'a> Lower<'a> {
             let guard = ((pass + 1) * threads > mesh.max_primitives)
                 .then(|| self.s.m.cmp(self.cur, pred::IULT, index, p));
             let at = self.begin_guarded(guard);
-            self.s.op(
-                self.cur,
-                "emitIndices",
-                Attr::NoUnwind,
-                void,
-                169,
-                &[index, z, z, z],
-            );
+            if self.prepass.is_some() {
+                self.twin_indices(index, z);
+            } else {
+                self.s.op(
+                    self.cur,
+                    "emitIndices",
+                    Attr::NoUnwind,
+                    void,
+                    169,
+                    &[index, z, z, z],
+                );
+            }
             self.end_guarded(at, &[]);
         }
-        Ok(())
+        // (the dual thin program: a group with its twin's record copies it from here)
+        self.dual_branch()
     }
 
     /// `DARNER_MESH_COUNTS=exact`: the requesting thread keeps its request (m0: vertices in
     /// bits 0-11, primitives from bit 12) and, as yet, no export of its own path.
     fn mesh_request(&mut self, inst: &Inst) -> Result<(), Why> {
+        // (the twin: the request to its record's header, for the host's census)
+        if self.prepass.is_some() {
+            return self.twin_request(inst);
+        }
         let Some((_, base)) = self.mesh_counts else {
             return Ok(());
         };
@@ -9566,8 +9630,9 @@ impl<'a> Lower<'a> {
                 }
                 let index = self.heap_index(*load, *first, sampler)?;
                 // A waterfall loop's load at the first lane's offset reads
-                // each lane's own entry (see `resource::Waterfall`).
-                let per_lane = self.x.res.waterfall.loads.contains(load);
+                // each lane's own entry (see `resource::Waterfall`); so does
+                // one at an offset a lifted body made the lane's own.
+                let per_lane = self.x.res.waterfall.loads.contains(load) || self.rq.own_lane_loads.contains(load);
                 let mark_key = (!sampler).then(|| self.loaded_mark_key(*load, *first));
                 let h = self.source_heap_handle(src, index, sampler, per_lane, props, mark_key);
                 self.handles.insert(key, h);
@@ -11381,6 +11446,15 @@ impl<'a> Lower<'a> {
                     .is_some_and(|w| self.x.res.waterfall.reads.contains(&w.1)) =>
             {
                 // A waterfall loop's read of a descriptor dword: the lane's own.
+                let a = s(self, 0)?;
+                int(self, a)
+            }
+            "v_readfirstlane_b32"
+                if inst.writes.first().is_some_and(|w| self.rq.own_lane_reads.contains(&w.1)) =>
+            {
+                // In a lifted 32-bit walk's body, a read of what the candidate
+                // gives: uniform in the console's wave (one instance), the
+                // lane's own here (`rayquery::own_lane_values`).
                 let a = s(self, 0)?;
                 int(self, a)
             }
@@ -15360,6 +15434,11 @@ impl<'a> Lower<'a> {
                 let restored = self.s.m.bin(self.cur, Bin::Mul, loss, absorbed);
                 self.s.m.bin(self.cur, Bin::Add, x, restored)
             } else { x };
+            if mesh && self.prepass.is_some() {
+                let bits = if suffix == ".f32" { self.as_int(x) } else { x };
+                self.twin_output(primitive, id as u32, col, bits);
+                continue;
+            }
             let mut args = vec![
                 self.s.m.i32(id as u32),
                 self.s.m.i32(0),
@@ -15433,6 +15512,12 @@ impl<'a> Lower<'a> {
         let mut args = vec![flat];
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));
+        }
+        if self.prepass.is_some() {
+            let packed = self.twin_pack(&args[1..]);
+            self.twin_indices(flat, packed);
+            self.end_guarded(at, &[]);
+            return Ok(());
         }
         let void = self.s.t.void;
         self.s

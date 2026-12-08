@@ -13,6 +13,14 @@ thread_local! {
     pub(crate) static HEAP_HANDLES: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The last shader this thread finished: its calls that commit a
+    /// non-opaque candidate and that trace a ray, in the blocks the clean-up
+    /// left reachable (`lower/rayquery.rs`'s tests).
+    pub(crate) static RQ_CALLS_LEFT: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
 /// Where the shader reads its user data: `b0` in this space.
 pub const USER_DATA_SPACE: u32 = 0;
 /// Where immediate samplers are bound: `s<n>` in this space.
@@ -254,6 +262,19 @@ pub const USER_TABLE_INDEX: u32 = 0x109;
 /// instance arrays beside it, 0 when they are not bound (no pool): the
 /// program then reads neither and keeps its made-up triangle.
 pub const USER_HIT_POSITIONS: u32 = 0x10A;
+/// `RootType::Other` code of a user-data dword the host computes with `DARNER_MESH_PREPASS=1`
+/// (`mesh_prepass.rs`): the byte offset, in the buffer bound at [`SLOT_MESH_PREPASS`], of the
+/// record of the draw's group 0. The metadata's `dword` is the bytes of one group's record.
+pub const USER_MESH_PREPASS_BASE: u32 = 0x10B;
+/// `RootType::Other` code of a user-data dword the host computes for the mesh pre-pass's thin
+/// program (`mesh_prepass.rs`): the groups of the draw that have a record (all of a direct
+/// draw's, at most the slot of an indirect one's); a group past them runs the program's own work.
+pub const USER_MESH_PREPASS_SLOTS: u32 = 0x10C;
+/// With `DARNER_MESH_PREPASS=1` (`mesh_prepass.rs`): the records a mesh program's compute twin
+/// writes and its thin mesh program reads, the root UAV `u<SLOT_MESH_PREPASS>` of the twin and
+/// the root SRV `t<SLOT_MESH_PREPASS>` of the thin one, in [`ROOT_CBV_SPACE`]. Between the
+/// ray-tracing structures' range and our own root views at 250 and up.
+pub const SLOT_MESH_PREPASS: u8 = 248;
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
@@ -984,6 +1005,11 @@ impl Shader {
                 }
             }
         }
+        #[cfg(test)]
+        RQ_CALLS_LEFT.set([
+            self.m.calls_reached("rayQuery_CommitNonOpaqueTriangleHit"),
+            self.m.calls_reached("rayQuery_TraceRayInline"),
+        ]);
         // Unordered views outside pixel and compute programs (memory by
         // address), as DXC counts them: ranges declared below, not views
         // picked from the heap (commit a1a2077a from Marvisak and contributors).

@@ -2348,7 +2348,7 @@ fn wait_for(resource: usize, handle: u64) {
     if many || now {
         // Makes it, and notes it made.
         let _describing = Describing::enter();
-        let _ = crate::resource::host_copy(resource as This);
+        let _ = crate::resource::look_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {
         // Made by another thread since the slot was looked at: that making
         // may have been taken by `make_waiting` before this slot was noted.
@@ -2783,6 +2783,39 @@ pub(crate) fn neighbours_used(watch: &[WatchSlot], radius: u32, since: u64, fram
     false
 }
 
+/// `DARNER_FRAME_TWINS=1`: copies A `raws` of pairs were just registered:
+/// every view heap notes the title slots that show one
+/// ([`host::HostHeap::note_twinned`]).
+#[cfg(windows)]
+pub(crate) fn twinned_made(raws: &std::collections::HashSet<usize>) {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        if let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() {
+            host.note_twinned(raws);
+        }
+    }
+}
+
+/// `DARNER_FRAME_TWINS=1` with `DARNER_SAMPLED_MARKS=1`: the copies A (raw)
+/// that a twinned title slot of any view heap shows and that the marks
+/// found read within the last `frames` frames
+/// ([`host::HostHeap::twinned_marked`]).
+#[cfg(windows)]
+pub(crate) fn marked_twinned(frames: u64) -> Vec<usize> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        if let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() {
+            out.extend(host.twinned_marked(frames));
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// For texture residency: every view heap runs a texture pass before the
 /// next draw that picks from it ([`host::HostHeap::hurry_residency`]).
 #[cfg(windows)]
@@ -2989,6 +3022,12 @@ pub(crate) fn sampled_again(at: usize, index: u32) {
 
 fn record(handle: u64, view: View) {
     record_by(handle, view, false);
+}
+
+/// Tests: the record of `view` written at `handle` (memory of the test's).
+#[cfg(test)]
+pub(crate) fn record_for_test(handle: u64, view: View) {
+    record(handle, view);
 }
 
 /// The title's create of a view of placed memory: its slot is made again

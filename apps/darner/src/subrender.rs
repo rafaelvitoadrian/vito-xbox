@@ -5,7 +5,8 @@
 //! is asked for, that port patches instead), and the title's own
 //! async-compute switch turned off alone
 //! (`DARNER_TITLE_ASYNC_COMPUTE=0`, with the count left at five where the
-//! count above is the title's own; more threads turn it off anyway).
+//! count above is the title's own; more threads turn it off anyway, unless
+//! `DARNER_TITLE_ASYNC_COMPUTE=1` keeps it on).
 //!
 //! Ported from CNF-Larp (recklessfish, GPL-3.0-or-later),
 //! `apps/larp/src/subrender.rs`; adapted: the switches (Larp's default is
@@ -49,7 +50,10 @@
 //! Async compute is turned off by the title's own switch: each recording
 //! thread would have a second context for it, and the title has twelve
 //! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
+//! two each are eleven). `DARNER_TITLE_ASYNC_COMPUTE=1` (off by default)
+//! keeps it on instead: eighteen context indices and nine compute ids, the
+//! arrays and records they index grown (`subrender_async`); a byte of its
+//! places that differs leaves it off as before.
 //!
 //! After the arrays are moved, a step that fails leaves the title's count
 //! at five: the moved arrays alone change nothing it does.
@@ -604,6 +608,8 @@ extern "system" fn async_queue(this: usize, b: usize, c: usize, d: usize) -> usi
         for slot in BUILT + 1..(async_queue_size(live.table) - q.events_at) / 8 {
             ((this + q.events_at + slot * 8) as *mut usize).write(create());
         }
+        // `DARNER_TITLE_ASYNC_COMPUTE=1`: a row for each compute id.
+        crate::subrender_async::queue_made(this);
         result
     }
 }
@@ -798,22 +804,44 @@ fn recording_threads(blake3_hex: &str, base: usize) {
         return;
     };
     let highest = *s.added.iter().max().unwrap_or(&0);
+    // `DARNER_TITLE_ASYNC_COMPUTE=1`: every byte of its places compared
+    // before anything is written.
+    let mut kept = if crate::subrender_async::asked() { crate::subrender_async::checked(s, base) } else { None };
 
-    // 1. The arrays.
+    // 1. The arrays (and async compute's, behind them).
     let moved: Vec<darner_loader::Moved> = s
         .tables
         .iter()
         .map(|t| darner_loader::Moved { rva: t.rva as u32, len: t.len as u32, room: room(t, highest) as u32, sites: t.sites, extra: t.extra, fields: t.fields })
         .collect();
+    let mut with_async = moved.clone();
+    if let Some(a) = kept {
+        with_async.extend(crate::subrender_async::moved(a));
+    }
     // SAFETY: the table is for this exact image (its hash), mapped at
-    // `base`; no title code has run and no hook is placed.
-    let homes = match unsafe { darner_loader::move_data(base, &moved) } {
+    // `base`; no title code has run and no hook is placed. A refusal
+    // changes nothing, so the arrays without async compute's can be tried.
+    let mut homes = match unsafe { darner_loader::move_data(base, &with_async) } {
         Ok(homes) => homes,
+        Err(e) if kept.is_some() => {
+            log::say(true, format_args!("async compute: its arrays not moved: {e}; it stays off"));
+            kept = None;
+            match unsafe { darner_loader::move_data(base, &moved) } {
+                Ok(homes) => homes,
+                Err(e) => {
+                    log::say(true, format_args!("recording threads: the title's arrays not moved: {e}; the title keeps its {BUILT}"));
+                    return;
+                }
+            }
+        }
         Err(e) => {
             log::say(true, format_args!("recording threads: the title's arrays not moved: {e}; the title keeps its {BUILT}"));
             return;
         }
     };
+    if let Some(a) = kept {
+        crate::subrender_async::moved_in(a, base, homes.split_off(s.tables.len()), threads);
+    }
     let sites: u32 = s.tables.iter().map(|t| t.sites).sum();
     log::say(false, format_args!("hook: recording threads: {} arrays moved, {sites} instructions aimed at them", s.tables.len()));
     let live = LIVE.get_or_init(|| Live { table: s, base, homes, added });
@@ -824,18 +852,21 @@ fn recording_threads(blake3_hex: &str, base: usize) {
         }
     }
 
-    match place(s, base, tls, threads) {
-        Ok(replayed) => log::info(format_args!(
-            "recording threads: {threads} instead of the title's {BUILT}, {} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off",
-            why(d)
+    match place(s, base, tls, threads, kept.is_some()) {
+        Ok((replayed, on)) => log::info(format_args!(
+            "recording threads: {threads} instead of the title's {BUILT}, {} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute {}",
+            why(d),
+            if on { "kept on" } else { "off" }
         )),
         Err(e) => log::say(true, format_args!("recording threads: {e}; the title keeps its {BUILT}")),
     }
 }
 
 /// Steps 3 to 5, the count last: with any of them missing the title keeps
-/// its five threads.
-fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result<usize, String> {
+/// its five threads. With `keep_async` (its arrays moved), async compute
+/// stays on if its places can be changed. Returns the setters replayed and
+/// whether async compute is on.
+fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize, keep_async: bool) -> Result<(usize, bool), String> {
     // SAFETY (every call below): the table is for this exact image (its
     // hash), mapped at `base`; each patch compares the bytes it replaces,
     // each detour decodes the function it is placed in, and no title code
@@ -937,9 +968,17 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
     patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;
     detour("frame_run_render_phases", s.run_phases, run_phases as *const () as usize, &RUN_PHASES)?;
-    patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    // `DARNER_TITLE_ASYNC_COMPUTE=1`: its places changed, or (nothing of
+    // them written) the title's switch off as without it.
+    let on = keep_async
+        && crate::subrender_async::keep(base)
+            .inspect_err(|e| log::say(true, format_args!("async compute: {e}; it stays off")))
+            .is_ok();
+    if !on {
+        patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    }
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
-    Ok(s.replay.len())
+    Ok((s.replay.len(), on))
 }
 
 #[cfg(test)]

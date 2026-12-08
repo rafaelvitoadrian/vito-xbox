@@ -47,6 +47,7 @@ use crate::host::{HostList, host, transition};
 pub(crate) mod batch;
 pub(crate) mod direct;
 pub(crate) mod merge;
+pub(crate) mod wide;
 
 const SOURCE: &str = r#"
 #define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1)"
@@ -141,6 +142,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     } else if (active) {
         // The console supplies only X for mesh dispatches. Unfilled slots can have X above 65535.
         uint x = src_args.Load(src_at);
+#ifdef PHB_GROUPS
+        // The phase-B probe (`phb_cap`, timing only).
+        x = min(x, PHB_GROUPS);
+#endif
         if (x <= 65535u) {
             asked = x;
             cost = x * 128u;
@@ -292,18 +297,66 @@ fn fits() -> bool {
     crate::asked_for!("DARNER_CLAMP_FITS")
 }
 
+/// Phase-B probe, timing only (off; `crate::ab` can flip it in a run): every
+/// mesh dispatch runs at most [`phb_cap_groups`] groups, the indirect ones
+/// through the clamps (`PHB_GROUPS` in [`SOURCE`] and [`batch::SOURCE`]), the
+/// direct ones where they are recorded (`crate::draw`). The picture is wrong
+/// while it is on. Tells the mesh and pixel work of the G-buffer stretch from
+/// what is left of it with the same commands, barriers and clamps.
+pub(crate) fn phb_cap() -> bool {
+    crate::asked_for!("DARNER_PHB_CAP")
+}
+
+/// `DARNER_PHB_CAP_GROUPS=<n>` (0 when unset): the groups a mesh dispatch
+/// runs at most under [`phb_cap`].
+pub(crate) fn phb_cap_groups() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("DARNER_PHB_CAP_GROUPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0u32).min(65535);
+        tracing::info!(groups = n, "phase-B probe: mesh dispatches capped while DARNER_PHB_CAP is on (timing only)");
+        n
+    })
+}
+
+/// Phase-B probe, timing only (off; `crate::ab` can flip it in a run): the
+/// clamps' and the card budget's barriers are not recorded (the waits before
+/// a clamp, the move of the clamped records to indirect arguments, the
+/// budget's moves for its zeroing and its copy out, the scratch buffers'
+/// moves back to common when a list closes). The clamp passes still run; an
+/// execution may read the records its place held before (clamped ones, so
+/// bounded). Tells the drains these barriers cost (each waits for the long
+/// mesh groups in flight) from the clamp work itself.
+pub(crate) fn phb_nosync() -> bool {
+    let on = crate::asked_for!("DARNER_PHB_NOSYNC");
+    if on {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("phase-B probe: clamp and budget barriers left out (DARNER_PHB_NOSYNC, timing only)"));
+    }
+    on
+}
+
+/// The clamp pipeline variant asked for now: [`fits`] (bit 0), [`phb_cap`] (bit 1).
+fn variant() -> usize {
+    usize::from(fits()) | usize::from(phb_cap()) << 1
+}
+
 /// Made aside ([`crate::host::made_aside`]): an indirect execution recorded
 /// before it is made is dropped, as when the host refuses it. One pipeline
-/// for each [`fits`] variant.
+/// for each [`variant`].
 fn clamp() -> Option<&'static Clamp> {
-    static CLAMP: [std::sync::OnceLock<Option<Clamp>>; 2] = [const { std::sync::OnceLock::new() }; 2];
-    static ASKED: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
-    let fits = fits();
-    let maker: fn() -> Option<Clamp> = if fits { || made(make(true)) } else { || made(make(false)) };
-    let i = usize::from(fits);
-    // (While one is being made aside after a `DARNER_AB` flip, the other
-    // serves: both clamp alike.)
-    crate::host::made_aside(&CLAMP[i], &ASKED[i], "darner-clamp", maker).or_else(|| CLAMP[1 - i].get()?.as_ref())
+    static CLAMP: [std::sync::OnceLock<Option<Clamp>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static ASKED: [std::sync::Once; 4] = [const { std::sync::Once::new() }; 4];
+    const MAKERS: [fn() -> Option<Clamp>; 4] = [
+        || made(make(false, false)),
+        || made(make(true, false)),
+        || made(make(false, true)),
+        || made(make(true, true)),
+    ];
+    let i = variant();
+    // (While one is being made aside after a `DARNER_AB` flip, another
+    // serves: they clamp alike but for the probe's cap.)
+    crate::host::made_aside(&CLAMP[i], &ASKED[i], "darner-clamp", MAKERS[i])
+        .or_else(|| (0..4).filter(|&j| j != i).find_map(|j| CLAMP[j].get()?.as_ref()))
 }
 
 fn made(clamp: windows::core::Result<Clamp>) -> Option<Clamp> {
@@ -312,9 +365,9 @@ fn made(clamp: windows::core::Result<Clamp>) -> Option<Clamp> {
         .ok()
 }
 
-fn make(fits: bool) -> windows::core::Result<Clamp> {
+fn make(fits: bool, cap: bool) -> windows::core::Result<Clamp> {
     let device = &host().ok_or_else(windows::core::Error::empty)?.device;
-    make_with(device, SOURCE, fits)
+    make_capped(device, SOURCE, fits, cap.then(phb_cap_groups))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -391,8 +444,23 @@ fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp
 
 /// [`make_from`], with [`fits`]' shortcut if `fits`.
 fn make_with(device: &ID3D12Device, source: &str, fits: bool) -> windows::core::Result<Clamp> {
+    make_capped(device, source, fits, None)
+}
+
+/// [`make_with`], with mesh records capped at `cap` groups ([`phb_cap`]) if given.
+fn make_capped(device: &ID3D12Device, source: &str, fits: bool, cap: Option<u32>) -> windows::core::Result<Clamp> {
+    // (`DARNER_MESH_PREPASS`: the batched clamp writes mesh records' twin dispatches too,
+    // `batch::TWIN_AT`; off, not a byte of the source changes)
+    let twin = match crate::mesh_prepass::on() {
+        true => format!("#define TWIN_SLOT {}u\n#define TWIN_AT {}u\n", crate::mesh_prepass::slot(), batch::TWIN_AT),
+        false => String::new(),
+    };
+    let twin = match cap {
+        Some(n) => format!("#define PHB_GROUPS {n}u\n{twin}"),
+        None => twin,
+    };
     let source = &format!(
-        "#define WIDEST {}u\n#define REST {}\n#define FITS {}\n{source}",
+        "#define WIDEST {}u\n#define REST {}\n#define FITS {}\n{twin}{source}",
         widest(wide_card(device)),
         rest(),
         u32::from(fits)
@@ -716,9 +784,11 @@ fn record_clamp(
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
     );
+    // (The phase-B probe `phb_nosync`: no barrier of its own, timing only.)
+    let sync = !phb_nosync();
     unsafe {
         // Earlier shader writes to the argument, count, and budget buffers first.
-        if first_len > 0 {
+        if first_len > 0 && sync {
             crate::barstat::rb_for(crate::barstat::Cause::ClampBefore, l, &first[..first_len]);
         } else if records > 0 {
             crate::barstat::clamp_ahead(l);
@@ -738,7 +808,9 @@ fn record_clamp(
                 l.Dispatch(records.div_ceil(64), 1, 1);
             }
         }
-        crate::barstat::rb_for(crate::barstat::Cause::ClampAfter, l, &[after]);
+        if sync {
+            crate::barstat::rb_for(crate::barstat::Cause::ClampAfter, l, &[after]);
+        }
     }
     true
 }
@@ -763,10 +835,12 @@ pub(crate) fn early() {
 /// Made aside, as [`clamp`] is: records are clamped one at a time until it
 /// is made.
 fn batch_clamp() -> Option<&'static Clamp> {
-    static CLAMP: [std::sync::OnceLock<Option<Clamp>>; 2] = [const { std::sync::OnceLock::new() }; 2];
-    static ASKED: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
-    fn make(fits: bool) -> Option<Clamp> {
-        let made = host().ok_or_else(windows::core::Error::empty).and_then(|h| make_with(&h.device, batch::SOURCE, fits));
+    static CLAMP: [std::sync::OnceLock<Option<Clamp>>; 4] = [const { std::sync::OnceLock::new() }; 4];
+    static ASKED: [std::sync::Once; 4] = [const { std::sync::Once::new() }; 4];
+    fn make(fits: bool, cap: bool) -> Option<Clamp> {
+        let made = host()
+            .ok_or_else(windows::core::Error::empty)
+            .and_then(|h| make_capped(&h.device, batch::SOURCE, fits, cap.then(phb_cap_groups)));
         match made {
             Ok(c) => Some(c),
             Err(e) => {
@@ -775,11 +849,12 @@ fn batch_clamp() -> Option<&'static Clamp> {
             }
         }
     }
-    // One pipeline for each `fits` variant.
-    let fits = fits();
-    let maker: fn() -> Option<Clamp> = if fits { || make(true) } else { || make(false) };
-    let i = usize::from(fits);
-    crate::host::made_aside(&CLAMP[i], &ASKED[i], "darner-batch-clamp", maker).or_else(|| CLAMP[1 - i].get()?.as_ref())
+    // One pipeline for each `variant`.
+    const MAKERS: [fn() -> Option<Clamp>; 4] =
+        [|| make(false, false), || make(true, false), || make(false, true), || make(true, true)];
+    let i = variant();
+    crate::host::made_aside(&CLAMP[i], &ASKED[i], "darner-batch-clamp", MAKERS[i])
+        .or_else(|| (0..4).filter(|&j| j != i).find_map(|j| CLAMP[j].get()?.as_ref()))
 }
 
 /// Opens a batch in `list` ([`batch`]): a pass that clamps the records of
@@ -3188,6 +3263,18 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
         assert_eq!(left, 50);
     }
 
+    /// The phase-B probe's cap (`DARNER_PHB_CAP`) compiles into both clamps.
+    #[test]
+    fn warp_the_phase_b_cap_compiles() {
+        let Some(warp) = WarpHarness::new() else {
+            return;
+        };
+        for fits in [false, true] {
+            make_capped(&warp.device, SOURCE, fits, Some(0)).expect("the clamp with the cap compiles");
+            make_capped(&warp.device, batch::SOURCE, fits, Some(1)).expect("the batched clamp with the cap compiles");
+        }
+    }
+
     /// `DARNER_CLAMP_FITS` (after larpcity 81f6c0e's clamp tests): a group that
     /// fits whole is charged its sum and runs as asked; one that does not is
     /// walked record by record exactly as without the shortcut.
@@ -4306,6 +4393,9 @@ void main() {
 mod bench;
 #[cfg(test)]
 mod mesh_bench;
+/// Do two queues run at once on the card (ignored by default).
+#[cfg(test)]
+mod queue_bench;
 #[cfg(test)]
 mod lookup_bench;
 

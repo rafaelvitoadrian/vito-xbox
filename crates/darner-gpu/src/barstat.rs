@@ -231,9 +231,59 @@ fn check_mode() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_BARRIER_BATCH").is_some_and(|v| v == "check"))
 }
 
+/// The transitions of `barriers` that a compute `list` may not record, counted
+/// (`crate::host::q2::illegal`).
+///
+/// # Safety
+/// A live list; barriers as D3D12 takes them.
+unsafe fn compute_check(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOURCE_BARRIER]) {
+    // SAFETY: a plain query.
+    if unsafe { list.GetType() } != D3D12_COMMAND_LIST_TYPE_COMPUTE {
+        return;
+    }
+    for b in barriers.iter().filter(|b| b.Type == D3D12_RESOURCE_BARRIER_TYPE_TRANSITION) {
+        // SAFETY: a transition barrier's union member.
+        let t = unsafe { &b.Anonymous.Transition };
+        let (from, to) = (t.StateBefore.0 as u32, t.StateAfter.0 as u32);
+        if !crate::host::q2::compute_legal(from) || !crate::host::q2::compute_legal(to) {
+            crate::host::q2::illegal(from, to);
+            // (The first ones in full: who recorded a barrier the host will
+            // refuse at the list's close. Only ever reached by a fault.)
+            static TOLD: AtomicU64 = AtomicU64::new(0);
+            if TOLD.fetch_add(1, Relaxed) < 6 {
+                let trace = std::backtrace::Backtrace::force_capture().to_string();
+                let ours: Vec<&str> = trace
+                    .lines()
+                    .filter(|l| l.contains("darner_") && !l.contains("barstat::"))
+                    .map(str::trim)
+                    .take(14)
+                    .collect();
+                tracing::error!(
+                    from = format_args!("{from:#x}"),
+                    to = format_args!("{to:#x}"),
+                    cause = ?CAUSE.get(),
+                    "a barrier a compute list may not hold was recorded into one; by: {}",
+                    ours.join(" <- ")
+                );
+            }
+        }
+    }
+}
+
 /// # Safety
 /// As [`rb`].
 unsafe fn record(list: &ID3D12GraphicsCommandList, barriers: &[D3D12_RESOURCE_BARRIER], ask: Ask) {
+    // `DARNER_FEW_LISTS`: what the list holds, by kind (before any is queued or left out).
+    if crate::host::few::tracking() && !barriers.is_empty() {
+        let bits = barriers.iter().fold(0, |b, x| b | crate::host::few::barrier_bits(x.Type.0));
+        homed(list, |s| s.effect(bits));
+    }
+    // `DARNER_ASYNC_QUEUE=serial`: a compute list may name only compute states
+    // (`crate::host::q2`); what does not is counted, never changed here.
+    if crate::host::q2::compute_lists() {
+        // SAFETY: plain queries of a live list and of the caller's barriers.
+        unsafe { compute_check(list, barriers) };
+    }
     if engaged() {
         let batching = batching();
         // (Counted whenever it can be on, so that the off phases of `DARNER_AB` count too.)
@@ -386,6 +436,9 @@ pub(crate) struct Shared {
     inner: std::sync::Mutex<Inner>,
     /// Barriers in the queue, for a look without the lock.
     queued: std::sync::atomic::AtomicU32,
+    /// What was recorded into the list since its reset, by kind (`crate::host::few`: `UAV`, `ALIAS`,
+    /// `TRANSITION`, `WORK`), kept while `DARNER_FEW_LISTS` can be on.
+    effects: std::sync::atomic::AtomicU8,
 }
 
 #[derive(Default)]
@@ -430,9 +483,22 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// `DARNER_FEW_LISTS`: `bits` (`crate::host::few`) were recorded into the list.
+    fn effect(&self, bits: u8) {
+        if self.effects.load(Relaxed) & bits != bits {
+            self.effects.fetch_or(bits, Relaxed);
+        }
+    }
+
+    /// What was recorded into the list since its reset (`crate::host::few`).
+    pub(crate) fn effects(&self) -> u8 {
+        self.effects.load(Relaxed)
+    }
+
     /// The list was reset: what was counted since its last work goes, and the barriers not yet
     /// recorded go with the recording.
     pub(crate) fn forget(&self) {
+        self.effects.store(0, Relaxed);
         if engaged() {
             let mut inner = self.inner();
             inner.tally = Tally::default();
@@ -516,7 +582,7 @@ impl Shared {
 /// list's tally (and, batched, queued on it). Called where a title call takes its host list.
 #[inline]
 pub(crate) fn home(list: &crate::host::HostList) {
-    if !engaged() {
+    if !engaged() && !crate::host::few::tracking() {
         return;
     }
     use windows::core::Interface;
@@ -554,6 +620,23 @@ pub(crate) enum Work {
 /// (`DARNER_BARRIER_BATCH`), and those since the last piece of work are settled.
 #[inline]
 pub(crate) fn work(list: &impl windows::core::Interface, kind: Work) {
+    if crate::host::few::tracking() {
+        homed(list, |s| s.effect(crate::host::few::WORK));
+    }
+    settle(list, kind);
+}
+
+/// [`work`] for what records nothing the card must do (the card meter's timestamps and resolves, the
+/// list's close): the barriers queued on `list` are recorded, and the list does not count as having
+/// work for it (`DARNER_FEW_LISTS`, `crate::host::few`).
+#[inline]
+pub(crate) fn bookkeeping(list: &impl windows::core::Interface) {
+    settle(list, Work::Other);
+}
+
+/// The barriers queued on `list` are recorded, and those since its last piece of work settled.
+#[inline]
+fn settle(list: &impl windows::core::Interface, kind: Work) {
     if !engaged() {
         return;
     }

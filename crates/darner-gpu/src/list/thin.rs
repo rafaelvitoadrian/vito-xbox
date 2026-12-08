@@ -274,7 +274,21 @@ static WORK: Condvar = Condvar::new();
 /// The recordings begun, for [`Front::bound`] (some are gone).
 static LIVE: Mutex<Vec<std::sync::Weak<Recording>>> = Mutex::new(Vec::new());
 /// Lists of ours nobody uses, closed.
-static BACKS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// By the type of host list their recordings begin in (`crate::host::q2`:
+/// [`backs`]), so that one kept for a compute list's recording is taken for
+/// another's.
+static BACKS: [Mutex<Vec<usize>>; 2] = [const { Mutex::new(Vec::new()) }; 2];
+
+/// The lists of ours kept for recordings of title lists of type `kind`
+/// ([`BACKS`]; one pool without `DARNER_ASYNC_QUEUE=serial`).
+#[cfg(not(test))]
+fn backs(kind: u32) -> &'static Mutex<Vec<usize>> {
+    &BACKS[crate::host::q2::engine_for(kind) as usize]
+}
+#[cfg(test)]
+fn backs(_kind: u32) -> &'static Mutex<Vec<usize>> {
+    &BACKS[0]
+}
 /// Since the last line of the log: streams handed over; calls translated and
 /// the microseconds that took (all threads), recordings translated, and
 /// recordings let go of in the middle; draws of the bake translated at the
@@ -370,6 +384,15 @@ pub(crate) struct Recording {
     abandoned: AtomicBool,
     /// What it refreshes, once translated (`crate::host::early`).
     pub(crate) early: Arc<crate::host::early::Cell>,
+    /// `DARNER_FRAME_TWINS`: the title's frame when it began the recording
+    /// (its present count plus one, read on its thread; 0: the switch off).
+    /// The threads that translate it run later, when the title may have
+    /// presented again (`crate::twins::late`).
+    frame: u64,
+    /// `DARNER_PASS_TABLE`: the keys of the game's call site that began it
+    /// (`crate::passes::capture`, on its thread; 0 without the switch).
+    #[cfg_attr(test, allow(dead_code))]
+    pass_keys: [u64; 2],
 }
 
 #[derive(Default)]
@@ -404,6 +427,8 @@ impl Recording {
             moved: Condvar::new(),
             abandoned: AtomicBool::new(false),
             early: Arc::default(),
+            frame: if crate::twins::on() { crate::queue::presented() + 1 } else { 0 },
+            pass_keys: crate::passes::capture(),
         }
     }
 
@@ -478,6 +503,16 @@ impl Recording {
         // (The per-draw counts of `crate::draw` and `crate::list` are this thread's own
         // until the stream is translated: added up once, not per draw.)
         let tally = crate::tally::gather();
+        // (`DARNER_FRAME_TWINS`: what is recorded now is of the frame the title began it in.)
+        let _frame = crate::twins::late(self.frame);
+        // (`DARNER_PASS_TABLE`: the host list carries its call site's keys to submission.)
+        #[cfg(not(test))]
+        if self.pass_keys[0] != 0
+            && let Some(host) = super::host_list_held(back)
+        {
+            crate::passes::tag(&host.passes, self.pass_keys);
+            crate::twins::pass_of(&host.frame_twins, self.pass_keys[0]);
+        }
         #[cfg(not(test))]
         let (calls, closed) = translate(back, stream, || self.abandoned.load(Acquire));
         #[cfg(test)]
@@ -550,7 +585,7 @@ impl Drop for Recording {
                 STATS[3].fetch_add(1, Relaxed);
                 super::close(inner.back as This);
             }
-            held(&BACKS).push(inner.back);
+            held(backs(self.kind)).push(inner.back);
         }
     }
 }
@@ -574,7 +609,7 @@ fn back_list(_kind: u32) -> This {
 /// A list of ours, closed.
 #[cfg(not(test))]
 fn back_list(kind: u32) -> This {
-    if let Some(back) = held(&BACKS).pop() {
+    if let Some(back) = held(backs(kind)).pop() {
         // SAFETY: a list of ours nobody uses.
         unsafe { (*(back as *mut List)).kind = kind };
         return back as This;
@@ -1228,6 +1263,172 @@ fn waits(op: u64) -> bool {
     op == BARRIER || op == BARRIER_GROUPS || op == Plain::SYNC as u64
 }
 
+/// `DARNER_ASYNC_QUEUE=serial` (`crate::host::q2`): why the call `op` with
+/// words `w`, about to be translated on `list` whose recording is in a host
+/// compute list, has to go to a direct list instead; `None`: a compute list
+/// holds what it records. Known to be fine: compute bindings, descriptor
+/// heaps, dispatches, buffer copies, value writes and waits, pipeline syncs,
+/// the title's barriers to compute states and its barrier groups (both
+/// recorded as moves of the list's tracked states, which a compute list
+/// records in compute states; what still is not is counted by
+/// `crate::barstat`), a compute pipeline, an indirect execution of
+/// dispatches, the reset and the close.
+#[cfg(windows)]
+fn compute_cut(op: u64, w: &[u64], list: This) -> Option<crate::host::q2::Cut> {
+    use crate::host::q2::{Cut, compute_legal, compute_state};
+    // A twin the list wrote: its copies to the depth texture are drawn.
+    if super::compute_twins_ahead(list) {
+        return Some(Cut::Twin);
+    }
+    const FINE: [u64; 13] = [
+        Plain::COMPUTE_TABLE as u64,
+        Plain::COMPUTE_CONSTANT as u64,
+        Plain::COMPUTE_VIEW as u64,
+        Plain::DISPATCH as u64,
+        Plain::DISPATCH_X as u64,
+        Plain::COPY_BUFFER as u64,
+        Plain::COPY_MEMORY as u64,
+        Plain::WRITE32 as u64,
+        Plain::WRITE64 as u64,
+        Plain::WAIT_VALUE as u64,
+        Plain::WAIT_VALUE64 as u64,
+        Plain::SYNC as u64,
+        COMPUTE_CONSTANTS,
+    ];
+    if FINE.contains(&op) || [HEAPS, RESET, CLOSE, UPLOAD, BARRIER_GROUPS].contains(&op) {
+        return None;
+    }
+    let first = || w.first().map_or(std::ptr::null(), |&p| p as This);
+    match op {
+        o if o == Plain::SET_PIPELINE as u64 => (!crate::pipeline::is_compute(first())).then_some(Cut::Pipeline),
+        o if o == Plain::COPY_RESOURCE as u64 || o == Plain::COPY_RESOURCE_X as u64 => {
+            let (dst, src) = (first(), w.get(1).map_or(std::ptr::null(), |&p| p as This));
+            let buffers = crate::resource::buffer_bytes(dst).is_some() && crate::resource::buffer_bytes(src).is_some();
+            (!buffers).then_some(Cut::TextureCopy)
+        }
+        o if o == Plain::EXECUTE_INDIRECT as u64 => {
+            // Dispatches, with constants and root views at most. The
+            // console's single-pass dispatch (type 105, the title's compute
+            // signatures) runs as a plain one (`crate::list::execute_indirect`);
+            // `DARNER_ASYNC_QUEUE_CUT_SINGLE=1` cuts it as before.
+            const DISPATCH: u32 = 2;
+            const DISPATCH_SINGLE: u32 = 105;
+            const ROOT: [u32; 4] = [5, 6, 7, 8];
+            let single = !crate::asked_for!("DARNER_ASYNC_QUEUE_CUT_SINGLE");
+            let dispatch = |kind: u32| kind == DISPATCH || (single && kind == DISPATCH_SINGLE);
+            let of_dispatches = crate::signature::layout(first()).is_some_and(|(_, args)| {
+                args.iter().any(|a| dispatch(a[0])) && args.iter().all(|a| dispatch(a[0]) || ROOT.contains(&a[0]))
+            });
+            (!of_dispatches).then_some(Cut::Indirect)
+        }
+        BARRIER => {
+            let n = w.first().map_or(0, |&n| n as usize);
+            let barriers: *const super::Barrier = at_or(w, 1);
+            // SAFETY: `n` barriers written down by `barrier`.
+            let barriers = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(barriers, n) } };
+            // Transitions (kind 0) to a state a compute list may not name.
+            let drawing = barriers
+                .iter()
+                .any(|b| b.kind == 0 && !compute_legal(compute_state(crate::host::texture_state(b.last as u32))));
+            drawing.then_some(Cut::State)
+        }
+        o if o == Plain::BEGIN_QUERY as u64 || o == Plain::END_QUERY as u64 || o == Plain::RESOLVE_QUERIES as u64 => {
+            Some(Cut::Query)
+        }
+        EXTERNAL => Some(Cut::External),
+        COPY_TEXTURE => Some(Cut::TextureCopy),
+        o if o == Plain::CLEAR_STATE as u64 => Some(Cut::Other),
+        o if o < Plain::END as u64 || (VIEWPORTS..=CLEAR_DSV).contains(&o) => Some(Cut::Graphics),
+        _ => Some(Cut::Other),
+    }
+}
+
+/// Whether the call `op` with words `w` is a dispatch a compute list holds
+/// (`crate::host::q2` S4): a plain one, or an indirect execution of
+/// dispatches.
+#[cfg(windows)]
+fn is_dispatch(op: u64, w: &[u64], list: This) -> bool {
+    op == Plain::DISPATCH as u64
+        || op == Plain::DISPATCH_X as u64
+        || (op == Plain::EXECUTE_INDIRECT as u64 && compute_cut(op, w, list).is_none())
+}
+
+/// `DARNER_STRETCH_QUEUE` (S4): whether the title's call `op` orders every
+/// later piece of work of its queue behind all work before it, as far as
+/// the layer knows: a barrier that is not a transition of a texture the
+/// host has (a UAV or aliasing barrier, a buffer's transition, barrier
+/// groups), a pipeline sync, a wait for a memory value. A transition of a
+/// host texture orders only work naming that texture, which the stretches
+/// order by the textures both name.
+#[cfg(windows)]
+fn full_kind(op: u64, w: &[u64]) -> bool {
+    match op {
+        BARRIER => {
+            let n = w.first().map_or(0, |&n| n as usize);
+            let barriers: *const super::Barrier = at_or(w, 1);
+            // SAFETY: `n` barriers written down by `barrier`.
+            let barriers = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(barriers, n) } };
+            barriers.iter().any(|b| b.kind != 0 || crate::resource::look_copy(b.first).is_none())
+        }
+        BARRIER_GROUPS => true,
+        o => o == Plain::SYNC as u64 || o == Plain::WAIT_VALUE as u64 || o == Plain::WAIT_VALUE64 as u64,
+    }
+}
+
+/// `DARNER_STRETCH_QUEUE` (S4), before the call `op` (words `w`) of a title
+/// direct list `list` is translated, `rest` the stream after it (from word
+/// `at` on): a dispatch in a direct part that begins a run of at least
+/// [`crate::host::q2::stretch_least`] dispatches before a call a compute list
+/// cannot hold (as far as this piece of the stream shows) begins a stretch
+/// ([`super::stretch_cut`]); a shorter run is passed over to its end
+/// (`quiet_until`). A dispatch in a stretch part after a full barrier there
+/// begins a new part. Dispatches in stretches are counted.
+#[cfg(windows)]
+fn stretch_before(list: This, op: u64, w: &[u64], rest: &[u64], at: usize, quiet_until: &mut usize) {
+    use crate::host::q2::Engine;
+    if !is_dispatch(op, w, list) {
+        return;
+    }
+    let Some(host) = super::recording_host(list) else {
+        return;
+    };
+    if host.engine() == Engine::Compute {
+        if host.stretch.is_stretch() {
+            if host.stretch.take_split() {
+                super::stretch_cut(list);
+            }
+            if let Some(host) = super::recording_host(list) {
+                host.stretch.dispatched();
+            }
+        }
+        return;
+    }
+    if at < *quiet_until || super::compute_twins_ahead(list) {
+        return;
+    }
+    let least = crate::host::q2::stretch_least();
+    let (mut n, mut j) = (1u32, 0usize);
+    while j < rest.len() && n < least {
+        let (next, len) = (rest[j] & 0xffff, (rest[j] >> 16) as usize);
+        let words = &rest[(j + 1).min(rest.len())..(j + 1 + len).min(rest.len())];
+        if compute_cut(next, words, list).is_some() {
+            break;
+        }
+        if is_dispatch(next, words, list) {
+            n += 1;
+        }
+        j += 1 + len;
+    }
+    if n >= least {
+        super::stretch_cut(list);
+        if let Some(host) = super::recording_host(list).filter(|h| h.stretch.is_stretch()) {
+            host.stretch.dispatched();
+        }
+    } else {
+        *quiet_until = at + j;
+    }
+}
+
 /// Ends [`super::QUIET`] when a stream is done, also if it unwinds.
 struct Quiet;
 
@@ -1243,6 +1444,28 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
     let share = super::wait_share();
+    // `DARNER_ASYNC_QUEUE=serial`: a recording in a host compute list is cut
+    // to a direct one before the first call that a compute list cannot hold.
+    #[cfg(not(test))]
+    let compute = crate::host::q2::compute_lists();
+    #[cfg(test)]
+    let compute = false;
+    // `DARNER_STRETCH_QUEUE` (S4): of the title's direct lists only; no run
+    // of dispatches begins a stretch before `quiet_until` (a run looked at
+    // and found too short).
+    #[cfg(not(test))]
+    let stretch = crate::host::q2::stretches() && super::title_kind(list) == 0;
+    #[cfg(test)]
+    let stretch = false;
+    let mut quiet_until = 0usize;
+    let cut_if = |op: u64, w: &[u64]| {
+        if compute
+            && super::in_compute_list(list)
+            && let Some(why) = compute_cut(op, w, list)
+        {
+            super::type_cut(list, why);
+        }
+    };
     let _quiet = share.then(|| {
         super::QUIET.set(Some(0));
         Quiet
@@ -1271,12 +1494,26 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             }
             // (A recording let go of drops it unrun.)
             if !skip {
+                cut_if(op, w);
                 super::run_external(list, work);
             }
             continue;
         }
         if skip && op != CLOSE && op != RESET {
             continue;
+        }
+        // `DARNER_STRETCH_QUEUE` (`crate::host::q2`, S4): a run of dispatches
+        // in a title direct list goes to a compute list of its own; a title
+        // barrier of the full kind is noted on the list it records into.
+        if stretch {
+            stretch_before(list, op, w, &stream[i..], i, &mut quiet_until);
+        }
+        cut_if(op, w);
+        if stretch
+            && full_kind(op, w)
+            && let Some(host) = super::recording_host(list)
+        {
+            host.stretch.full_op();
         }
         if share && !binds_only(op) && !waits(op) {
             super::QUIET.set(Some(0));

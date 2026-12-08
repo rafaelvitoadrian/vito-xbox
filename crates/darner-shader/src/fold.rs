@@ -75,6 +75,23 @@ pub fn last_resort() -> bool {
     *ON.get_or_init(|| std::env::var_os("DARNER_WAVE_FOLDED").is_none_or(|v| v != "0"))
 }
 
+/// Whether M0-relative VGPR moves (`v_movrels/d/sd_b32`) are folded rather than refused:
+/// only with `DARNER_FOLD_MOVREL=1` (experiment). Part of the translation.
+fn fold_movrel() -> bool {
+    #[cfg(test)]
+    if TEST_FOLD_MOVREL.get() {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_FOLD_MOVREL").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' way to fold as with `DARNER_FOLD_MOVREL=1`, for their thread only.
+    pub(crate) static TEST_FOLD_MOVREL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Which console half a copy of a vector instruction runs for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Half {
@@ -1599,7 +1616,14 @@ pub fn fold(native: &NativeProgram) -> Result<(NativeProgram, Folded), (usize, W
                     }
                     "v_pipeflush" | "v_clrexcp" => {}
                     _ => {
-                        if name.starts_with("v_interp") || name.starts_with("v_movrel") || name == "v_swaprel_b32" {
+                        // (`DARNER_FOLD_MOVREL=1`: an M0-relative move is the console's on each
+                        // half, its registers the twins in the upper half's copy: v[s + m0] + N is
+                        // v[s + N + m0], so the same M0 indexes the twin array)
+                        let movrel = matches!(name, "v_movrels_b32" | "v_movreld_b32" | "v_movrelsd_b32");
+                        if name.starts_with("v_interp")
+                            || name == "v_swaprel_b32"
+                            || name.starts_with("v_movrel") && !(movrel && fold_movrel())
+                        {
                             return Err(err("an interpolation or a relative register move"));
                         }
                         let mut t = Twin::default();
@@ -1613,6 +1637,13 @@ pub fn fold(native: &NativeProgram) -> Result<(NativeProgram, Folded), (usize, W
                             }
                             b => b.map_err(err)?,
                         };
+                        if movrel {
+                            // (a run of its own: it reads M0, which the run's tracking does not
+                            // see, so a later `s_mov_b32 m0` must not go ahead of it, nor it
+                            // ahead of one before it)
+                            f.flush();
+                            t.store = true;
+                        }
                         f.push(t.ordered().map_err(err)?);
                     }
                 }

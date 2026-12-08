@@ -1292,3 +1292,82 @@ fn the_left_out_programs_fold_exactly() {
     }
     eprintln!("{seen} of 3 programs found");
 }
+
+/// M0-relative moves folded (`DARNER_FOLD_MOVREL=1`): each lane writes four values into
+/// v8..v11 through `v_movreld_b32` (M0 = 0..3), then reads one back through
+/// `v_movrels_b32` with M0 a root constant; the upper half's copies name the twins, which
+/// the same M0 indexes.
+#[test]
+fn relative_moves_fold_onto_each_halfs_registers() {
+    let was = crate::fold::TEST_FOLD_MOVREL.replace(true);
+    let mut c = Code::default();
+    const M0: u8 = 124;
+    c.vop2("v_mul_u32_u24", 1, int(3), 0);
+    c.a.vop3("v_add_nc_u32", 1, 0, &[vgpr(1), Src::Lit(100)]); // v1 = 3 t + 100
+    for k in 0..4 {
+        c.vop2("v_add_nc_u32", 6, int(k), 1); // v6 = v1 + k
+        c.a.sop1("s_mov_b32", M0, int(k));
+        c.a.vop1("v_movreld_b32", 8, vgpr(6)); // v[8 + k] = v1 + k
+    }
+    c.a.sop1("s_mov_b32", M0, sgpr(0));
+    c.a.vop1("v_movrels_b32", 3, vgpr(8)); // v3 = v[8 + s0]
+    c.vop2("v_mul_u32_u24", 5, int(20), 0); // 5 dwords a lane
+    c.store(3, 5, 0);
+    for k in 0..4u8 {
+        c.store(8 + k, 5, 4 + 4 * u32::from(k));
+    }
+    let program = native(&c.words(), 64, 0);
+    // (the console's code against its folded form on the CPU model first)
+    crate::oracle64::check_fold(&program, 4).unwrap_or_else(|e| panic!("model: {e}"));
+    let shader = folded(&program);
+    crate::fold::TEST_FOLD_MOVREL.set(was);
+    for s0 in [0u32, 1, 2, 3] {
+        let Some(out) = run(&shader, &[s0, 0, 0, 0], 64 * 5) else { return };
+        check(
+            &out,
+            64,
+            5,
+            |t, j| {
+                let v1 = 3 * t as u32 + 100;
+                if j == 0 { v1 + s0 } else { v1 + j as u32 - 1 }
+            },
+            &["movrels", "v8", "v9", "v10", "v11"],
+        );
+    }
+}
+
+/// Without the switch a relative move is refused, as before.
+#[test]
+fn relative_moves_are_refused_without_the_switch() {
+    let mut c = Code::default();
+    c.a.sop1("s_mov_b32", 124, int(1));
+    c.a.vop1("v_movreld_b32", 8, vgpr(0));
+    let program = native(&c.words(), 64, 0);
+    assert!(crate::fold::fold(&program).is_err());
+}
+
+/// `CS_WriteRasterClassificationResults` (`b8f3f7979d6bbc50`, where its container is at hand
+/// in `DARNER_EXACT64_SHADERS`): folded with its relative moves, against the console's code
+/// on the CPU model, memory and LDS word for word.
+#[test]
+fn write_raster_classification_folds_exactly_with_relative_moves() {
+    let Some(dir) = std::env::var_os("DARNER_EXACT64_SHADERS") else {
+        eprintln!("DARNER_EXACT64_SHADERS not set; not run");
+        return;
+    };
+    let Ok(bytes) = std::fs::read(std::path::Path::new(&dir).join("b8f3f7979d6bbc50.compute.cdxil")) else {
+        eprintln!("b8f3f7979d6bbc50 not found; not run");
+        return;
+    };
+    let was = crate::fold::TEST_FOLD_MOVREL.replace(true);
+    let c = crate::dxbc::Container::parse(&bytes).expect("a container");
+    let part = c.part(crate::dxbc::FourCC::DXIL).or(c.part(crate::dxbc::FourCC::ACCC)).expect("code");
+    let native = crate::native_programs(part.data).expect("programs").into_iter().find(|p| p.stage == HwStage::Cs).expect("compute");
+    let r = crate::oracle64::check_fold(&native, 16);
+    crate::fold::TEST_FOLD_MOVREL.set(was);
+    let (compared, words, steps) = r.unwrap_or_else(|e| panic!("b8f3f7979d6bbc50: {e}"));
+    eprintln!("b8f3f7979d6bbc50: {compared} worlds the same ({words} memory words written, {steps} console instructions)");
+    // (the model's worlds pass the program's bounds test rarely: LDS is compared word for word
+    // in every world, memory only where it was written)
+    assert!(compared > 0, "no world finished");
+}

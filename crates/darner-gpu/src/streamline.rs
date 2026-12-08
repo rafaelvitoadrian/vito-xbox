@@ -1722,6 +1722,11 @@ pub(crate) fn simulation_end(frame: u32) {
 /// the line (`queue::behind`) runs a frame's submissions after the title has
 /// presented it, and they then took the next frame's id.
 pub(crate) fn render_submit_begin(frame: u64) {
+    // (Every title submission comes here first, on the thread that sends it:
+    // `DARNER_OVERLAP_CENSUS` files its lists under this frame.)
+    crate::overlap::title_frame(frame);
+    crate::twins::title_frame(frame);
+    crate::passes::title_frame(frame);
     if !pcl_active() {
         return;
     }
@@ -2043,7 +2048,7 @@ fn validate(up: &Upscale) -> Result<(), &'static str> {
         if !crate::resource::is_resource(resource) {
             return Err("a texture of the upscaling is no resource of ours");
         }
-        let Some(copy) = crate::resource::host_copy(resource) else {
+        let Some(copy) = crate::resource::look_copy(resource) else {
             return Err("a texture of the upscaling has no host copy (a buffer?)");
         };
         let wanted = if i == OUTPUT { plan::output_state(state) } else { plan::input_state(state) };
@@ -2061,8 +2066,16 @@ fn validate(up: &Upscale) -> Result<(), &'static str> {
 /// Frame generation: what the present after this list's submission tags,
 /// noted on the host list ([`submitted`] then makes it the latest).
 fn note(host: &crate::host::HostList, up: &Upscale, id: u64, snapshot: bool) {
-    let (Some(depth), Some(motion)) =
-        (crate::resource::host_copy(up.resources[DEPTH].0), crate::resource::host_copy(up.resources[MOTION].0))
+    // `DARNER_FRAME_TWINS=1`: copied into the snapshot in this list, the
+    // list's copies; tagged as they are for the present, which reads them
+    // outside any list, copy A, so such textures are not twinned.
+    if crate::twins::copies() && !snapshot {
+        for input in [DEPTH, MOTION] {
+            crate::resource::twin_refused(up.resources[input].0, &host.frame_twins);
+        }
+    }
+    let copy = |resource| if snapshot { crate::resource::host_copy_in(resource, host) } else { crate::resource::host_copy(resource) };
+    let (Some(depth), Some(motion)) = (copy(up.resources[DEPTH].0), copy(up.resources[MOTION].0))
     else {
         if fsr::ml_active() {
             once!(warn, "FSR 4: upscale depth or motion has no host copy");
@@ -2105,7 +2118,7 @@ fn fg_inputs_aliased(up: &Upscale) -> bool {
     crate::alias_rt::strict()
         && [DEPTH, MOTION]
             .iter()
-            .any(|&i| crate::resource::host_copy(up.resources[i].0).is_some_and(|t| t.aliased_rt.is_some()))
+            .any(|&i| crate::resource::look_copy(up.resources[i].0).is_some_and(|t| t.aliased_rt.is_some()))
 }
 
 fn fg_snapshots_enabled() -> bool {
@@ -3004,7 +3017,7 @@ pub(crate) fn before_target_draw(
     pipeline: &crate::pipeline::host::HostPipeline,
     triangle: bool,
 ) {
-    let Some(texture) = crate::resource::host_resource(target) else { return };
+    let Some(texture) = crate::resource::look_resource(target) else { return };
     let shown = texture.as_raw() as usize;
     if !SHOWN.iter().any(|s| s.load(Relaxed) == shown) {
         return;

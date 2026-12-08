@@ -50,6 +50,8 @@ use super::{
     successors,
 };
 
+mod budget;
+
 /// Dead-code elimination.
 pub const DEAD: u32 = 1;
 /// Constants folded, identities and algebraic/bitwise/compare/select rules removed.
@@ -100,6 +102,29 @@ pub const DEFAULT: u32 = ALL & !ACROSS;
 fn licm_cbuf() -> u32 {
     static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LEVEL.get_or_init(|| std::env::var("DARNER_LICM_CBUF").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1))
+}
+
+/// `DARNER_META_HOIST=1` (off): reads of the host's view metadata ([`Tag::ViewMetadata`]) count
+/// as pure for [`REUSE`] and [`LICM`] (`Module::meta_pure`). The lowering reads a raw view's
+/// start remainder from the strides table at each access, in the access's block; a handle made
+/// before a loop and read in it put that read in every round, and every access's address
+/// waited on it: two dependent loads a round where the console has one scalar load.
+/// `CS_UpdatePosePosition` (`023a7467cf892dc2`, trace `ngfx-20261207b`) ran one group for about
+/// 190 us so (up to 255 rounds of an 80-byte record, `s_buffer_load_dwordx4`) while the card
+/// waited for it; the same word was read 17 times in its program. Keyed by the shader cache.
+pub(crate) fn meta_hoist() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_META_HOIST.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARNER_META_HOIST").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`meta_hoist`], for its thread only.
+    pub(crate) static TEST_META_HOIST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// What the instructions a module writes use, of the features a shader
@@ -471,6 +496,14 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
+        // `DARNER_LICM_BUDGET` (`opt/budget.rs`): with the loops' pass only, and only when set.
+        let budget = if passes & LICM != 0 { budget::licm_budget() } else { None };
+        if budget.is_some() {
+            let dropped = self.drop_uniform_first_lanes();
+            if budget::why() && dropped > 0 {
+                eprintln!("licm budget: {dropped} first-lane reads of constants dropped");
+            }
+        }
         if passes & (FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), a branch
@@ -499,6 +532,9 @@ impl Module {
                 }
             }
         }
+        if let Some(n) = budget {
+            self.budget_sink(n);
+        }
         if passes & DEAD != 0 {
             self.drop_dead();
         }
@@ -507,6 +543,16 @@ impl Module {
     /// Per function: what a call of it does.
     pub(super) fn effects(&self) -> Vec<Effect> {
         self.funcs.iter().map(effect).collect()
+    }
+
+    /// Tests: the calls of `dx.op.<name>` in the blocks reached from the entry.
+    #[cfg(test)]
+    pub(crate) fn calls_reached(&self, name: &str) -> usize {
+        let reached = self.reached();
+        let full = format!("dx.op.{name}");
+        let call = |i: u32| matches!(&self.insts[i as usize].op, Op::Call(f, _) if self.funcs[*f as usize].name == full);
+        let reached = self.blocks.iter().enumerate().filter(|(b, _)| reached[*b]);
+        reached.map(|(_, blk)| blk.body.iter().filter(|&&i| call(i)).count()).sum()
     }
 
     /// The blocks reached from the entry.
@@ -1669,8 +1715,22 @@ impl Module {
             }
             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => Effect::Writes,
             Op::Phi(_) => Effect::Lanes,
+            Op::Call(..) if self.meta_pure(i) => Effect::Pure,
             Op::Call(f, _) => effects[*f as usize],
         }
+    }
+
+    /// With `DARNER_META_HOIST=1`: whether `i` reads the host's view metadata (the strides
+    /// table's start remainder of a raw view, a table-buffer row: [`Tag::ViewMetadata`]),
+    /// which the host writes before the dispatch and no shader writes, so it reads the same
+    /// for the whole run like a constant buffer: one read for one place across blocks
+    /// ([`REUSE`]) and out of loops ([`LICM`], also from blocks that run conditionally: a
+    /// raw read of an SRV does not fault, past its end it gives 0).
+    fn meta_pure(&self, i: u32) -> bool {
+        meta_hoist()
+            && self.tags.get(&i) == Some(&Tag::ViewMetadata)
+            && matches!(&self.insts[i as usize].op, Op::Call(f, _)
+                if self.funcs[*f as usize].attr == Some(Attr::ReadOnly))
     }
 
     /// For [`ACROSS`]: whether the program has an output, and nothing in it can
@@ -2494,6 +2554,9 @@ impl Module {
                         || self.is_in_bounds_const_global_ptr(*p, self.insts[i as usize].ty))
             }
             Op::Call(f, _) => {
+                if self.meta_pure(i) {
+                    return true;
+                }
                 if effects[*f as usize] != Effect::Pure {
                     return false;
                 }
@@ -8298,5 +8361,58 @@ mod tests {
             ]
         );
         k.m.write();
+    }
+
+    /// `DARNER_META_HOIST`: a read of the host's view metadata (tagged [`Tag::ViewMetadata`])
+    /// at a place fixed before a loop leaves the loop, also from a block that runs only in some
+    /// rounds, and a read of a place an earlier block read gives that one's result; an untagged
+    /// read of the same kind stays where it is. Off, they all stay.
+    #[test]
+    fn meta_hoist_moves_and_merges_view_metadata_reads() {
+        let inst_id = |v: V| match v {
+            V::Inst(i) => i,
+            _ => panic!("expected V::Inst, got {v:?}"),
+        };
+        for on in [false, true] {
+            let was = TEST_META_HOIST.replace(Some(on));
+            let mut k = kit();
+            let i32t = k.m.int(32);
+            let (k0, k1, k4, k8) = (k.m.i32(0), k.m.i32(1), k.m.i32(4), k.m.i32(8));
+            let cond_val = k.m.call(k.b, k.reads, vec![k1, k0]);
+            let first = k.m.call(k.b, k.reads, vec![k8, k4]);
+            k.m.tag(first, Tag::ViewMetadata);
+            let (head, guarded, latch, exit) = (k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block());
+            k.m.terminate(k.b, Term::Br(head));
+            let idx = k.m.phi(head, i32t);
+            let in_head = k.m.call(head, k.reads, vec![k4, k4]);
+            k.m.tag(in_head, Tag::ViewMetadata);
+            let has = k.m.cmp(head, pred::NE, cond_val, k0);
+            k.m.terminate(head, Term::CondBr(has, guarded, latch));
+            let guarded_meta = k.m.call(guarded, k.reads, vec![k0, k4]);
+            k.m.tag(guarded_meta, Tag::ViewMetadata);
+            let plain = k.m.call(guarded, k.reads, vec![k1, k4]);
+            let again = k.m.call(guarded, k.reads, vec![k8, k4]);
+            k.m.tag(again, Tag::ViewMetadata);
+            let s1 = k.m.bin(guarded, Bin::Add, guarded_meta, plain);
+            let s2 = k.m.bin(guarded, Bin::Add, s1, in_head);
+            let s3 = k.m.bin(guarded, Bin::Add, s2, again);
+            k.m.call(guarded, k.writes, vec![idx, s3]);
+            k.m.terminate(guarded, Term::Br(latch));
+            let next = k.m.bin(latch, Bin::Add, idx, k1);
+            let more = k.m.cmp(latch, pred::IULT, next, k4);
+            k.m.terminate(latch, Term::CondBr(more, head, exit));
+            k.m.set_phi(idx, vec![(k0, k.b), (next, latch)]);
+            k.m.call(exit, k.writes, vec![first, k0]);
+            k.m.terminate(exit, Term::Ret);
+
+            k.m.optimise(MODULE);
+            TEST_META_HOIST.set(was);
+            let in_loop = |k: &Kit, v: V| [head, guarded, latch].iter().any(|&b| k.m.blocks[b].body.contains(&inst_id(v)));
+            assert_eq!(in_loop(&k, in_head), !on, "on {on}: the head's metadata read");
+            assert_eq!(in_loop(&k, guarded_meta), !on, "on {on}: the guarded metadata read");
+            assert!(in_loop(&k, plain), "on {on}: an untagged read stays in the loop");
+            assert_eq!(in_loop(&k, again), !on, "on {on}: the read of the entry's place again");
+            k.m.write();
+        }
     }
 }

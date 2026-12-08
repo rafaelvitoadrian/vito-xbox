@@ -19,7 +19,7 @@ use crate::object::This;
 /// it there and must leave it there. The list holds the texture until it is
 /// reset. `None` for a buffer.
 pub(crate) fn host_texture(list: &HostList, resource: This, state: u32) -> Option<(ID3D12Resource, u32)> {
-    let texture = crate::resource::host_resource(resource)?.clone();
+    let texture = crate::resource::host_resource_in(resource, list)?.clone();
     crate::list::ensure_state(list, resource, state);
     let state = crate::host::legal_state(&texture, state);
     Some((texture, state))
@@ -28,7 +28,8 @@ pub(crate) fn host_texture(list: &HostList, resource: This, state: u32) -> Optio
 /// Prepares a title-authored input with the alias, upload and depth twin
 /// rules a compute shader's resource view has in the renderer.
 pub(crate) fn prepare_input(list: &HostList, resource: This) -> Option<()> {
-    let texture = crate::resource::host_resource(resource)?;
+    // (Its description only: whether the title fills it.)
+    let texture = crate::resource::look_resource(resource)?;
     let aliased = crate::resource::alias_of(resource).is_some_and(|source| crate::texture::alias(list, resource, source.get()));
     if !aliased && crate::texture::title_written(texture) {
         crate::texture::upload_from(list, resource, 0);

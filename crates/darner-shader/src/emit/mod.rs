@@ -108,6 +108,10 @@ mod int_image_load_tests;
 #[cfg(test)]
 mod uint_view_tests;
 #[cfg(all(test, windows))]
+mod tile_balance_tests;
+#[cfg(all(test, windows))]
+mod idle_tests;
+#[cfg(all(test, windows))]
 mod intersect_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
@@ -164,6 +168,7 @@ pub use shader::{
     VIEW_START_MASK, VIEW_START_OUTSIDE, VIEW_START_SHIFT, view_start_remainder,
     SLOT_STRIDES_COUNT, SLOT_TABLE_STRIDES, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, VIEW_STRUCTURE, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS, USER_PIXEL_MASK,
     USER_TABLE_INDEX, TABLE_BUFFER_SLOTS, SLOT_HIT_ARRAYS, SLOT_HIT_POOL, USER_HIT_POSITIONS, set_table_buffers, table_buffers,
+    SLOT_MESH_PREPASS, USER_MESH_PREPASS_BASE, USER_MESH_PREPASS_SLOTS,
     constants_raw, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
     SLOT_TABLE_CBV_BASE, SLOT_TABLE_CBV_MAX, TABLE_CBV_STAGE_MAX, table_cbv_root,
 };
@@ -433,6 +438,39 @@ pub fn hw_rt_cap() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DARNER_HW_RT_CAP").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`hw_rt_lift_fixes`], for its thread only.
+    pub(crate) static TEST_HW_RT_LIFT_FIXES: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `DARNER_HW_RT_LIFT_FIXES` (on unless `0`): with [`hw_rt`], the corrections
+/// of the lifted queries an offline comparison with the console code found
+/// (`lower/rayquery.rs`): the walk's lane bits a non-opaque body reads bound
+/// by their meaning at a candidate (what the body's entry condition fixes), so
+/// the 32-bit walk's bodies commit where the console does (and a body whose
+/// commit would be constant is refused); opacity a lane's own flags decide
+/// left to those flags given per lane (no constant culling), the non-opaque
+/// path entered through EXEC narrowed to the opaque test's negation lifted,
+/// the wave-wide form's accepted hit found past a branch it dropped, and a
+/// walk that tests opacity never made opaque wholesale (refused if its test is
+/// not read); in a 32-bit walk's body, first-lane reads of what the candidate
+/// gives (uniform in the console's wave, at one instance) taken as the lane's
+/// own, and descriptors loaded at an offset so made picked per lane; the ray
+/// guard (no query for a NaN ray or one whose t min, raised to 0, is not
+/// below its t max: the walk's entry values, a miss), and ACCEPT_FIRST where
+/// the console's opaque hit ends the walk wherever its block says so (and a
+/// body's commit ends it too). `=0` emits the queries as before. Part of the
+/// translation: the shader cache keys on it.
+pub fn hw_rt_lift_fixes() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_HW_RT_LIFT_FIXES.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("DARNER_HW_RT_LIFT_FIXES").is_some_and(|v| v == "0"))
 }
 
 /// `DARNER_HW_RT_FORM` (`auto`, the default; `folded`: as before): with
@@ -923,7 +961,8 @@ pub fn program_loop_limits() -> &'static [(String, u32)] {
 /// run (it reached the 4,096 cap every frame by 2026-12-04), and CNF-Larp 2026-12-06e saw the
 /// sun shadow in 16 x 16 tile staircases that grew over the run with the cap on, and turned
 /// it off. The stage's 4,096 applies again; `DARNER_SHADER_LOOP_LIMIT_OF=7b2c3c1db2298f44:1024`
-/// brings the cap back.
+/// brings the cap back. Its loop is bounded by the program's own array now
+/// (`DARNER_TILE_BALANCE_CLAMP`, `tile_balance.rs`): at most 12 rounds, every lane writing.
 const PROGRAM_LOOP_LIMITS_BY_DEFAULT: &str = "";
 
 /// The loop limit of its own `DARNER_SHADER_LOOP_LIMIT_OF` names for the program in `container`.
@@ -964,6 +1003,134 @@ thread_local! {
 /// The loop limit of its own of the program being translated on this thread, if it has one.
 fn translating_loop_limit() -> Option<u32> {
     PROGRAM_LOOP_LIMIT.with(std::cell::Cell::get)
+}
+
+/// Near-native legacy products, a profile by program: on hosts other than RDNA, a legacy
+/// product (`0 × anything = +0`) whose factors are taken as numbers and no infinities is one
+/// `FMad` of them and +0 (as `DARNER_LEGACY_FMA` does for factors proved finite), and where one
+/// of them is, that factor's zero test alone before it. The bits say which values are taken so
+/// ([`bitcode::Module::assumed_finite`], the bits of `DARNER_LEGACY_FINITE`): 1 constant-buffer
+/// reads, 2 texture reads, 4 buffer reads, 8 sums, products, selects, minima and maxima of such
+/// values (no overflow), 16 a loop's phi of them. Results of reciprocals, square-root
+/// reciprocals, divisions, logarithms and powers are never taken (`x × rsqrt(dot(x, x))` of a
+/// zero `x` stays the console's 0). NOT EXACT: where a value so taken is an infinity or no
+/// number and the other factor 0, the console's product is +0 and this one is not (with 31 on
+/// every program, PR #76 saw dark speckles on roads at sunset: half-float targets overflow).
+///
+/// `DARNER_NATIVE_LEGACY=<bits>`: every program's (default 0, none);
+/// `DARNER_NATIVE_OF=<hash>:<bits>,...` (the 16 hex digits a run's log names a shader by):
+/// those programs' own, in place of the first. Both are part of the translation: the first in
+/// the shader cache's key by value, the second in the named programs' own keys.
+pub fn native_legacy_bits() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| parse_set(std::env::var("DARNER_NATIVE_LEGACY").ok().as_deref(), 0, 31))
+}
+
+/// `DARNER_NATIVE_MAX_MIN=1` (off): the host's FMax and FMin as they are, without the code that
+/// orders -0 below +0 ([`rdna::MAX_MIN`] on any host). Exact on a card whose FMax and FMin
+/// already order the zeros so: an RTX 5080 does (`max(+0, -0)`, `max(-0, +0)` +0, `min` of
+/// them -0, inputs read from a constant buffer; `scarlett-results/native-20261207/probe`); a
+/// card that does not would give either zero. `DARNER_NATIVE_MAX_MIN=auto`: on only where the
+/// host's probe at the start saw the card order them so ([`set_native_max_min_probed`]; the
+/// probe is `darner-gpu`'s `maxmin.rs`). Part of the translation: the switch is in the shader
+/// cache's key by value, and the answer this gives in [`host_settings`].
+pub fn native_max_min() -> bool {
+    #[cfg(test)]
+    if let Some(on) = NATIVE_MAX_MIN_TEST.with(std::cell::Cell::get) {
+        return on;
+    }
+    native_max_min_for(native_max_min_asked(), NATIVE_MAX_MIN_PROBED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// What `DARNER_NATIVE_MAX_MIN` asks for ([`native_max_min`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeMaxMin {
+    /// Unset, `0` or anything else: the code that orders -0 below +0.
+    Off,
+    /// `1`: the host's FMax and FMin as they are, whatever the card.
+    On,
+    /// `auto`: as `1` where the host's probe passed, as unset elsewhere.
+    Auto,
+}
+
+/// [`NativeMaxMin`] from the switch's value, read once.
+pub fn native_max_min_asked() -> NativeMaxMin {
+    static ASKED: std::sync::OnceLock<NativeMaxMin> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| parse_native_max_min(std::env::var("DARNER_NATIVE_MAX_MIN").ok().as_deref()))
+}
+
+/// `DARNER_NATIVE_MAX_MIN`'s value. Pure, for testing.
+fn parse_native_max_min(value: Option<&str>) -> NativeMaxMin {
+    match value.map(str::trim) {
+        Some("1") => NativeMaxMin::On,
+        Some(v) if v.eq_ignore_ascii_case("auto") => NativeMaxMin::Auto,
+        _ => NativeMaxMin::Off,
+    }
+}
+
+/// Whether the native form is taken, from what is asked and the probe's answer. Pure, for
+/// testing.
+fn native_max_min_for(asked: NativeMaxMin, probed: bool) -> bool {
+    match asked {
+        NativeMaxMin::On => true,
+        NativeMaxMin::Auto => probed,
+        NativeMaxMin::Off => false,
+    }
+}
+
+/// The host probe's answer: the card's FMax and FMin order the zeros as the console.
+static NATIVE_MAX_MIN_PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator what the host's probe found of the card's FMax and FMin (`yes`: they
+/// order -0 below +0 as the console's do), before any shader is translated. Read only under
+/// `DARNER_NATIVE_MAX_MIN=auto`; never told, the answer is no.
+pub fn set_native_max_min_probed(yes: bool) {
+    NATIVE_MAX_MIN_PROBED.store(yes, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    static NATIVE_MAX_MIN_TEST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with [`native_max_min`] `on`.
+#[cfg(test)]
+pub(crate) fn with_native_max_min<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = NATIVE_MAX_MIN_TEST.with(|l| l.replace(Some(on)));
+    let r = f();
+    NATIVE_MAX_MIN_TEST.with(|l| l.set(was));
+    r
+}
+
+/// `DARNER_NATIVE_OF`'s entries (see [`native_legacy_bits`]).
+fn program_native_profiles() -> &'static [(String, u32)] {
+    static PROFILES: std::sync::OnceLock<Vec<(String, u32)>> = std::sync::OnceLock::new();
+    PROFILES.get_or_init(|| parse_program_loop_limits(std::env::var("DARNER_NATIVE_OF").ok().as_deref()))
+}
+
+/// The near-native bits `DARNER_NATIVE_OF` names for the program in `container`, if it names it.
+pub fn program_native_bits(container: &[u8]) -> Option<u32> {
+    program_loop_limit_in(program_native_profiles(), container).map(|b| b & 31)
+}
+
+thread_local! {
+    /// [`program_native_bits`] of the program [`translate`] translates on this thread.
+    static PROGRAM_NATIVE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// The near-native legacy bits of the program being translated on this thread: its own, or
+/// every program's.
+pub(crate) fn translating_native_legacy() -> u32 {
+    PROGRAM_NATIVE.with(std::cell::Cell::get).unwrap_or_else(native_legacy_bits)
+}
+
+/// Runs `f` with `bits` as the near-native bits of the programs it translates.
+#[cfg(test)]
+pub(crate) fn with_native_bits<R>(bits: u32, f: impl FnOnce() -> R) -> R {
+    let was = PROGRAM_NATIVE.with(|l| l.replace(Some(bits)));
+    let r = f();
+    PROGRAM_NATIVE.with(|l| l.set(was));
+    r
 }
 
 /// A switch's set of bits; `unset` when it is unset or unreadable. Pure, for
@@ -1155,16 +1322,25 @@ pub fn conservatively<R>(f: impl FnOnce() -> R) -> R {
 /// `DARNER_SHADER_LOOP_LIMIT_OF` names for it.
 pub fn with_program_loop_limit<R>(container: &[u8], f: impl FnOnce() -> R) -> R {
     let was = PROGRAM_LOOP_LIMIT.with(|l| l.replace(program_loop_limit(container)));
+    let was_native = PROGRAM_NATIVE.with(|l| l.replace(program_native_bits(container)));
     let r = f();
     PROGRAM_LOOP_LIMIT.with(|l| l.set(was));
+    PROGRAM_NATIVE.with(|l| l.set(was_native));
     r
 }
 
 mod mesh_link;
 pub use mesh_link::{link_mesh, link_pixel, mesh_link_enabled, mesh_requires_link};
+mod mesh_prepass;
+pub use mesh_prepass::{
+    Layout as MeshPrepassLayout, emit_mesh_prepass_thin, emit_mesh_prepass_twin, mesh_prepass,
+    record_bytes as mesh_prepass_record_bytes, translate_mesh_prepass_thin, translate_mesh_prepass_twin,
+    with_mesh_prepass_thin,
+};
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
 mod water_tile_append;
+pub(crate) mod tile_balance;
 
 fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(container)?;
@@ -1188,6 +1364,8 @@ fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
         water_tile_append::rewrite(&mut native)?;
     }
     postfx::apply(&mut native);
+    // (`CS_ShadowTileBalanceRTCost`'s tile loop bounded as the console's array bounds it)
+    tile_balance::apply(container, &mut native);
     let p = crate::spill::build(&native)?;
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
@@ -1633,8 +1811,10 @@ fn emit_strict(
                 // Before the forms that cost group barriers (deep skips, wave-wide branches)
                 // and the approximate ones, the program folded: foliage flickered from an
                 // empty shader cache with folding off and those forms taken (v2026.11.29.02).
-                // `DARNER_WAVE_FOLDED=0` leaves this out.
-                if !crate::fold::enabled() && crate::fold::last_resort() && fold_named(c) {
+                // `DARNER_WAVE_FOLDED=0` leaves this out. The programs [`unfold_first`] names
+                // (`DARNER_UNFOLD_FIRST`) go on to the forms below first and are folded only as
+                // the last resort.
+                if !crate::fold::enabled() && crate::fold::last_resort() && fold_named(c) && !unfold_first(c) {
                     let r = folded(c, native, why);
                     if why {
                         match &r {
@@ -1666,6 +1846,7 @@ fn emit_strict(
                 // capped to 255 host VGPRs so >126-VGPR shaders do not spill to VRAM.
                 if crate::fold::enabled()
                     && fold_named(c)
+                    && !unfold_first(c)
                     && (crate::fold::fits_host_regs(native.vgprs) || fold_first(c))
                     && let Ok(shader) = try_fold()
                 {
@@ -2180,6 +2361,50 @@ fn pair_first_texts(set: Option<Vec<String>>) -> Vec<String> {
     }
 }
 
+/// The particle updates (`CS_UpdateParticles`, `CS_UpdateAttachMeshParticles`,
+/// `CS_UpdateSkinnedAttachMeshParticles`, the title, 1.0.2.1): groups of 64, one console
+/// wave, folded only for the wave's bounding box at the end (seven 64-lane min/max reductions
+/// read by lane 0, `v_readlane_b32 s, v, 32`, and an LDS count) and the particle allocation.
+/// Folded, each group is one host wave of 144-152 VGPRs running both halves' instructions in
+/// turn from twice the code (140-160 KB): with 14-22 groups a dispatch (trace
+/// `ngfx-20261207b`, `564b92e2a8ea51ea`: 63.8 us, 14 groups, 1 % SM busy, 39 % of its samples
+/// waiting for instructions) the dispatch is one wave's latency end to end. The wave-wide
+/// branches for single-wave groups (`WidenMode::SafeSingleWave`) take them with 25-35 group
+/// barriers, none inside a loop, and half the code: two host waves of half the work each.
+/// (`CS_UpdateSkinnedAttachMeshTreeParticles` puts 14 barriers inside loops there: not named.)
+const UNFOLD_FIRST_BY_DEFAULT: &[&str] =
+    &["CS_UpdateParticles", "CS_UpdateAttachMeshParticles", "CS_UpdateSkinnedAttachMeshParticles"];
+
+/// Programs that are not folded before the wave-wide branches (`DARNER_UNFOLD_FIRST`): the
+/// exact forms after that place (deep skips, the wave-wide branches of a single-wave group)
+/// are tried first, and folding stays their last resort. `DARNER_UNFOLD_FIRST=1` names
+/// [`UNFOLD_FIRST_BY_DEFAULT`], `=<text>,...` the programs holding one of the texts; unset,
+/// `0` or empty: none (off). Part of the translation: the shader cache keys on it.
+fn unfold_first(c: &Container) -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_UNFOLD_FIRST.get() {
+        return on && container_holds(c, &unfold_first_texts(Some(vec!["1".into()])));
+    }
+    static FIRST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let first = FIRST.get_or_init(|| unfold_first_texts(env_texts("DARNER_UNFOLD_FIRST")));
+    container_holds(c, first)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`unfold_first`] (on: the default programs), for its thread only.
+    pub(crate) static TEST_UNFOLD_FIRST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn unfold_first_texts(set: Option<Vec<String>>) -> Vec<String> {
+    match set {
+        Some(t) if t == ["1"] => UNFOLD_FIRST_BY_DEFAULT.iter().map(|t| t.to_string()).collect(),
+        Some(t) if t == ["0"] => Vec::new(),
+        Some(t) => t,
+        None => Vec::new(),
+    }
+}
+
 /// The texts of a comma-separated list in the environment variable `name`, if it is set.
 fn env_texts(name: &str) -> Option<Vec<String>> {
     std::env::var(name)
@@ -2617,7 +2842,7 @@ fn emit_program_plain(
         }
         _ => EarlyDepth::NotAsked,
     };
-    let l = lower::lower_container(&lower::Parts {
+    let parts = lower::Parts {
         native,
         p,
         st,
@@ -2627,7 +2852,41 @@ fn emit_program_plain(
         outputs,
         prims,
         mesh_stride,
-    }, c.digest)?;
+    };
+    // The mesh pre-pass's compute twin or thin mesh program, where one is asked for on this
+    // thread (`mesh_prepass`); one the pre-pass does not take is translated as before. The thin
+    // program is the mesh program lowered again with the copy of its twin's record in front
+    // (`lower::prepass::as_dual`), on the twin's layout: only where the twin lowers.
+    match mesh_prepass::role() {
+        Some(mesh_prepass::Role::Twin) if native.stage != HwStage::Ms => return Err(lower::prepass::not_a_mesh()),
+        Some(role) if native.stage == HwStage::Ms => {
+            let needs = lower::take_needs();
+            match lower::prepass::as_twin(|| lower::lower_container(&parts, c.digest)) {
+                Ok(l) => {
+                    lower::set_needs(needs);
+                    if role == mesh_prepass::Role::Twin {
+                        let wave_size = l.wave_size;
+                        return Ok((host_shader(HwStage::Cs, l, res), wave_size));
+                    }
+                    let layout = l.prepass.as_ref().expect("a twin lowered").layout;
+                    // (what the dual's lowering wanted is kept, as the program's own would be)
+                    let needs = lower::take_needs();
+                    lower::set_needs(needs.clone());
+                    match lower::prepass::as_dual(layout, || lower::lower_container(&parts, c.digest)) {
+                        Ok(l) => {
+                            let wave_size = l.wave_size;
+                            return Ok((host_shader(HwStage::Ms, l, res), wave_size));
+                        }
+                        Err(_) => lower::set_needs(needs),
+                    }
+                }
+                Err(e) if role == mesh_prepass::Role::Twin => return Err(e),
+                Err(_) => lower::set_needs(needs),
+            }
+        }
+        _ => {}
+    }
+    let l = lower::lower_container(&parts, c.digest)?;
     let counted = match early {
         EarlyDepth::NotAsked => None,
         EarlyDepth::Given => Some(0),
@@ -2638,8 +2897,13 @@ fn emit_program_plain(
         EARLY_DEPTH_COUNTS[n].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let wave_size = l.wave_size;
-    let shader = HostShader {
-        stage: native.stage,
+    Ok((host_shader(native.stage, l, res), wave_size))
+}
+
+/// What the host binds for a lowered program of `stage`.
+fn host_shader(stage: HwStage, l: lower::Lowered, res: &resource::Resources) -> HostShader {
+    HostShader {
+        stage,
         dxil: l.dxil,
         user_data: l.user_data,
         static_samplers: l
@@ -2662,8 +2926,7 @@ fn emit_program_plain(
         ray_queries: RayQueries { tlas_srvs: l.tlas_srvs, ..l.ray_queries },
         table_cbvs: l.table_cbvs,
         table_reads: l.table_reads,
-    };
-    Ok((shader, wave_size))
+    }
 }
 
 /// Stride multiplying `SV_GroupID.x` in a console mesh shader's `v5` input:
@@ -3094,6 +3357,32 @@ mod tests {
         assert_eq!(parse_program_loop_limits(None), []);
         // The default names no program (CS_ShadowTileBalanceRTCost's cap is off).
         assert_eq!(parse_program_loop_limits(Some(super::PROGRAM_LOOP_LIMITS_BY_DEFAULT)), []);
+    }
+
+    /// `DARNER_NATIVE_MAX_MIN`: `1` takes the native form on any card, `auto` only where the
+    /// probe passed, anything else never.
+    #[test]
+    fn the_native_max_min_switch_takes_the_probes_answer_only_when_auto() {
+        use super::{NativeMaxMin, native_max_min_for, parse_native_max_min};
+        assert_eq!(parse_native_max_min(Some("1")), NativeMaxMin::On);
+        assert_eq!(parse_native_max_min(Some(" auto ")), NativeMaxMin::Auto);
+        assert_eq!(parse_native_max_min(Some("AUTO")), NativeMaxMin::Auto);
+        for off in [None, Some(""), Some("0"), Some("yes"), Some("2")] {
+            assert_eq!(parse_native_max_min(off), NativeMaxMin::Off, "{off:?}");
+        }
+        for probed in [false, true] {
+            assert!(native_max_min_for(NativeMaxMin::On, probed));
+            assert!(!native_max_min_for(NativeMaxMin::Off, probed));
+            assert_eq!(native_max_min_for(NativeMaxMin::Auto, probed), probed);
+        }
+    }
+
+    /// The form of the hardware's maximum and minimum is in the shader cache's key
+    /// ([`super::host_settings`]): under `auto` the switch's value alone does not say it.
+    #[test]
+    fn the_native_max_min_answer_is_in_the_host_settings() {
+        assert_eq!(super::with_native_max_min(false, super::host_settings)[7], 0);
+        assert_eq!(super::with_native_max_min(true, super::host_settings)[7], 1);
     }
     use super::container::SigElement;
     use super::shader::Shader;

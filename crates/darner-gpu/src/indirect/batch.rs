@@ -11,6 +11,12 @@
 //!
 //! What the records charge the list's budget is as for records clamped
 //! alone, times the executions that read them.
+//!
+//! With `DARNER_MESH_PREPASS` on, a mesh record's place also gets its
+//! twin's dispatch ([`TWIN_AT`]): the groups after the clamp, at most the
+//! slot of records the pre-pass gives the draw (`crate::mesh_prepass`), so
+//! the twin reads no record the clamp did not bound and writes no record
+//! past its slot. Off, the shader is compiled as before.
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -110,6 +116,10 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
                 record[1] = 1;
                 record[2] = 1;
             }
+#ifdef PHB_GROUPS
+            // The phase-B probe (`super::phb_cap`, timing only).
+            record[0] = min(record[0], PHB_GROUPS);
+#endif
             asked = record[0];
             cost = record[0] * 128u;
         }
@@ -216,8 +226,20 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     for (uint s = 0; s < words; s++) {
         dst_args.Store(job.z + s * 4, record[s]);
     }
+#ifdef TWIN_SLOT
+    // DARNER_MESH_PREPASS (`crate::mesh_prepass`): a mesh record's twin dispatch, the groups
+    // that have a record (at most the slot), in the same place's second half.
+    if (kind > 2) {
+        dst_args.Store3(job.z + TWIN_AT, uint3(min(record[0], TWIN_SLOT), record[1], record[2]));
+    }
+#endif
 }
 "#;
+
+/// Where a mesh record's twin dispatch is in its place (`DARNER_MESH_PREPASS`, [`SOURCE`]'s
+/// `TWIN_SLOT`): the second half of the [`SLOT`] bytes, past the record's 12.
+pub(crate) const TWIN_AT: u32 = 16;
+const _: () = assert!(TWIN_AT >= 12 && TWIN_AT + 12 <= SLOT && TWIN_AT.is_multiple_of(4));
 
 /// The words of a record of `kind` (PC argument numbering).
 pub(crate) fn words(kind: u32) -> Option<u32> {
@@ -372,13 +394,17 @@ pub(super) fn record(
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
     );
+    // (The phase-B probe `super::phb_nosync`: no barrier of its own, timing only.)
+    let sync = !super::phb_nosync();
     // SAFETY: an open list; our root signature and pipeline; live buffers:
     // the sources and the table are read in the common state (promoted).
     unsafe {
         if first_len == 0 {
             crate::barstat::clamp_ahead(l);
         }
-        crate::barstat::rb_for(crate::barstat::Cause::ClampBefore, l, &first[..first_len]);
+        if sync {
+            crate::barstat::rb_for(crate::barstat::Cause::ClampBefore, l, &first[..first_len]);
+        }
         l.SetComputeRootSignature(&c.root);
         l.SetPipelineState(&c.pso);
         for (i, source) in sources.into_iter().enumerate() {
@@ -396,7 +422,9 @@ pub(super) fn record(
         // `dst`'s transition makes the clamped records visible to
         // `ExecuteIndirect`; `budget_buf` is ordered by the next clamp's
         // scoped UAV barrier or `card_budget_out`'s copy transition.
-        crate::barstat::rb_for(crate::barstat::Cause::ClampAfter, l, &[after]);
+        if sync {
+            crate::barstat::rb_for(crate::barstat::Cause::ClampAfter, l, &[after]);
+        }
     }
 }
 

@@ -19,7 +19,7 @@
 use super::bitcode::{Attr, Bin, Cast, Term, pred};
 use super::lower::rayquery;
 use super::intersect_tests::{WHOLE, native, program};
-use super::shader::{SLOT_HIT_ARRAYS, SLOT_HIT_POOL, SLOT_TLAS_BASE, Shader, rq_op};
+use super::shader::{RQ_CALLS_LEFT, SLOT_HIT_ARRAYS, SLOT_HIT_POOL, SLOT_TLAS_BASE, Shader, rq_op};
 use super::{HostShader, TEST_HW_RT, lower, validator};
 use crate::native::HwStage;
 use crate::{io, ir, resource, structure};
@@ -439,6 +439,145 @@ fn a_register_taken_over_for_another_value_is_no_copy_of_the_hit() {
     assert_eq!(rayquery::test_ptr_copies(&p), [true, true, false, true]);
 }
 
+/// D1 (`DARNER_HW_RT_LIFT_FIXES`): the 32-bit walk's shape around a body.
+/// "At a box node" (`v_cmp_eq_u32 4, v0`) takes lanes out (`s_andn2_b32
+/// exec`), a distance test (`v_cmp_lt_f32 v1, v2`) branches into the body,
+/// whose commit mask is its own test (`v_cmp_lt_f32 v4, v5`) under EXEC. The
+/// body's entry condition fixes "at a box node" false and the distance test
+/// true; bound so, the commit mask still depends on the body's test. Bound all
+/// true, as the opcode rule did, it is constant false: no commit.
+#[test]
+fn the_walks_lane_bits_in_a_body_are_what_its_entry_fixes_and_the_commit_stays_live() {
+    use crate::fold::{Asm, int, sgpr, vgpr};
+    const VCC: u8 = 106;
+    const EXEC: u8 = 126;
+    let mut a = Asm::default();
+    a.vop3("v_cmp_eq_u32", VCC, 0, &[int(4), vgpr(0)]);
+    a.sop2("s_andn2_b32", EXEC, sgpr(EXEC), sgpr(VCC));
+    a.vop3("v_cmp_lt_f32", 12, 0, &[vgpr(1), vgpr(2)]);
+    a.sop1("s_and_saveexec_b32", 14, sgpr(12));
+    a.sopp("s_cbranch_execz", 4);
+    a.vop3("v_cmp_lt_f32", 16, 0, &[vgpr(4), vgpr(5)]);
+    a.sop2("s_and_b32", 18, sgpr(EXEC), sgpr(16));
+    a.vop1("v_mov_b32", 3, int(1));
+    a.sop2("s_or_b32", EXEC, sgpr(EXEC), sgpr(14));
+    a.sopp("s_endpgm", 0);
+    let code: Vec<u8> = a.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let p = ir::build(&code, false, 8).expect("ir::build");
+    let (fixed, live) = rayquery::test_body_bits(&p, true);
+    assert_eq!(fixed, [("v_cmp_eq_u32", false), ("v_cmp_lt_f32", true)]);
+    assert_eq!(live, None, "the commit depends on the body's own test");
+    let (_, all_true) = rayquery::test_body_bits(&p, false);
+    assert_eq!(all_true, Some(false), "bound all true, the commit folds to false");
+}
+
+/// D2 (`DARNER_HW_RT_LIFT_FIXES`): the 32-bit walk's far form of the opaque
+/// test. The triangle's opaque bit or'd with the instance's (`v_and_or_b32
+/// dw12, 1, v2`) is tested (`v_cmp_eq_u32 1`), picks CULL_NON_OPAQUE or
+/// CULL_OPAQUE (`v_cndmask_b32 0x80, 0x40`), which the lane's flags `v14`
+/// decide; the non-opaque path is entered through EXEC narrowed to the
+/// test's negation (`s_xor_b32 vcc, -1`, `s_and_saveexec_b32`). Both are read:
+/// the branch at the saveexec, the culling as `v14`'s bits 0xC0. With the
+/// test kept positive (EXEC to the opaque lanes) it is no branch into the
+/// non-opaque path.
+#[test]
+fn opacity_a_lanes_flags_decide_and_the_negated_branch_into_the_body_are_read() {
+    use crate::fold::{Asm, Src, int, sgpr, vgpr};
+    const VCC: u8 = 106;
+    const EXEC: u8 = 126;
+    let program = |negated: bool| {
+        let mut a = Asm::default();
+        a.vop3("v_and_or_b32", 3, 0, &[vgpr(1), int(1), vgpr(2)]);
+        a.vop3("v_cmp_eq_u32", VCC, 0, &[int(1), vgpr(3)]);
+        a.vop3("v_cndmask_b32", 4, 0, &[Src::Lit(0x80), int(64), sgpr(VCC)]);
+        a.vop3("v_and_b32", 5, 0, &[vgpr(4), vgpr(14)]);
+        a.vop3("v_cmp_eq_u32", 10, 0, &[int(0), vgpr(5)]);
+        if negated {
+            a.sop2("s_xor_b32", 12, sgpr(VCC), int(-1));
+        } else {
+            a.sop2("s_and_b32", 12, sgpr(VCC), sgpr(10));
+        }
+        a.sop1("s_and_saveexec_b32", 14, sgpr(12));
+        a.sopp("s_cbranch_execz", 1);
+        a.vop1("v_mov_b32", 7, int(1));
+        a.sop2("s_or_b32", EXEC, sgpr(EXEC), sgpr(14));
+        a.sopp("s_endpgm", 0);
+        let code: Vec<u8> = a.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        ir::build(&code, false, 16).expect("ir::build")
+    };
+    let (branch, by_lane) = rayquery::test_opacity_forms(&program(true), ir::Reg::V(1));
+    assert_eq!(branch, Some(6), "the saveexec of the negated test");
+    assert_eq!(by_lane, Some((ir::Reg::V(14), 0xC0)), "culled by the lane's flags, both kinds");
+    let (branch, _) = rayquery::test_opacity_forms(&program(false), ir::Reg::V(1));
+    assert_eq!(branch, None, "EXEC to the opaque lanes is not the non-opaque path");
+}
+
+/// D5 (`DARNER_HW_RT_LIFT_FIXES`): in a 32-bit walk's body the console wave
+/// sits at one instance, so a first-lane read of a field of the candidate
+/// instance (`v1`) is uniform there and the lane's own here; the constant
+/// buffer read at an offset made of it is the lane's own too. A first-lane
+/// read of anything else (`v3`), and the read at its offset, stay as they
+/// are.
+#[test]
+fn first_lane_reads_of_the_candidate_in_a_body_are_the_lanes_own() {
+    use crate::fold::{Asm, int, sgpr, vgpr};
+    let buffer_load = |a: &mut Asm, dst: u32, offset: u32| {
+        let op = u32::from(crate::gfx10::opcode(crate::gfx10::Encoding::Smem, "s_buffer_load_dword").expect("an opcode"));
+        // (SMEM: the resource s[8:11], the offset register `offset`.)
+        a.words.extend([0b11_1101 << 26 | op << 18 | dst << 6 | 8 >> 1, offset << 25]);
+    };
+    let mut a = Asm::default();
+    a.vop3("v_bfe_u32", 2, 0, &[vgpr(1), int(10), int(13)]);
+    a.vop1("v_readfirstlane_b32", 12, vgpr(2));
+    a.vop1("v_readfirstlane_b32", 13, vgpr(3));
+    a.sop2("s_mul_i32", 14, sgpr(12), int(68));
+    buffer_load(&mut a, 16, 14);
+    buffer_load(&mut a, 17, 13);
+    a.sopp("s_endpgm", 0);
+    let code: Vec<u8> = a.words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let p = ir::build(&code, false, 8).expect("ir::build");
+    let (reads, loads) = rayquery::test_own_lane(&p, ir::Reg::V(1));
+    assert_eq!(reads, [ir::Reg::S(12)], "the read of the instance's field, not of v3");
+    assert_eq!(loads, ["s_buffer_load_dword"], "the load at its offset alone");
+}
+
+/// D6 (`DARNER_HW_RT_LIFT_FIXES`): the ray guard. A ray is traced only with
+/// no NaN in its origin, direction or t min and with t min (raised to 0)
+/// below t max: with constant rays, the clean-up leaves the trace exactly
+/// where the guard holds.
+#[test]
+fn the_ray_guard_traces_no_nan_ray_and_no_empty_interval() {
+    let traced = |o: [f32; 3], d: [f32; 3], tmin: f32, tmax: f32| {
+        let mut s = Shader::new(false);
+        s.threads = Some([32, 1, 1]);
+        let entry = s.entry;
+        let tlas = s.root_tlas_handle(SLOT_TLAS_BASE);
+        let rq = s.allocate_ray_query(entry, 0);
+        let f = |s: &mut Shader, x: f32| s.m.f32(x.to_bits());
+        let o = o.map(|x| f(&mut s, x));
+        let d = d.map(|x| f(&mut s, x));
+        let (tmin, tmax) = (f(&mut s, tmin), f(&mut s, tmax));
+        let (from, ok) = rayquery::ray_guard(&mut s, entry, o, d, tmin, tmax);
+        let (trace, done) = (s.m.new_block(), s.m.new_block());
+        s.m.terminate(entry, Term::CondBr(ok, trace, done));
+        let (flags, mask) = (s.m.i32(0), s.m.i32(0xFF));
+        s.ray_query_trace_inline(trace, rq, tlas, flags, mask, o, from, d, tmax);
+        s.m.terminate(trace, Term::Br(done));
+        s.m.terminate(done, Term::Ret);
+        let _ = s.finish();
+        RQ_CALLS_LEFT.get()[1] == 1
+    };
+    let (o, d) = ([0.25, 0.25, -2.0], [0.0, 0.0, 1.0]);
+    assert!(traced(o, d, 0.001, 100.0), "a ray");
+    assert!(traced(o, d, -1.0, 0.5), "t min below 0 is raised to it");
+    assert!(!traced([0.25, f32::NAN, -2.0], d, 0.001, 100.0), "a NaN in the origin");
+    assert!(!traced(o, [0.0, 0.0, f32::NAN], 0.001, 100.0), "a NaN in the direction");
+    assert!(!traced(o, d, f32::NAN, 100.0), "a NaN t min");
+    assert!(!traced(o, d, 0.001, f32::NAN), "a NaN t max");
+    assert!(!traced(o, d, 5.0, 5.0), "no length");
+    assert!(!traced(o, d, -2.0, -1.0), "behind the origin");
+}
+
 /// `cargo test -p darner-shader --features host rayquery_tests -- --ignored --nocapture`
 /// with `DARNER_KNOWN_SHADERS` the path of a local `known-shaders.bin`
 /// (`DARNER_KNOWN_SHADERS_ONLY=<hash>,...`: only the programs of those hashes).
@@ -461,6 +600,12 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
     // (Hit-triangle vertex loads, those on root structures, and programs that
     // read the pool with `DARNER_HW_RT_POSITIONS=1`.)
     let (mut vertex_programs, mut vertex_loads, mut rooted_loads, mut pool_programs) = (0, 0, 0, 0);
+    // (Lifted bodies: those deciding by a lane mask, those that commit, and
+    // the commits left in the final programs; the programs that lost one.)
+    let (mut bodies, mut lost) = ([0usize; 3], Vec::new());
+    // (First-lane reads in lifted 32-bit bodies, those taken as the lane's
+    // own, and the scalar loads at an address so made.)
+    let mut own_lane = [0usize; 3];
     let mut pos = 0;
     while pos + 37 <= bytes.len() {
         let hash = &bytes[pos + 1..pos + 9];
@@ -490,8 +635,27 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
         }
         programs += 1;
         rayquery::TEST_TRI_VERTICES.set((0, 0));
+        rayquery::TEST_BODIES.set([0; 2]);
+        RQ_CALLS_LEFT.set([0; 2]);
         match super::translate(container) {
             Ok(mut hs) => {
+                // Every lifted body that commits keeps its commit in the
+                // final program (none folded away by bits bound wrong).
+                if hs.ray_queries.lifted() > 0 {
+                    let own = rayquery::TEST_OWN_LANE.with_borrow(Clone::clone);
+                    if own[0] > 0 {
+                        eprintln!("{short} first-lane reads in 32-bit bodies {}, the lane's own {}, loads so made {}", own[0], own[1], own[2]);
+                    }
+                    (0..3).for_each(|k| own_lane[k] += own[k]);
+                    let [mask, commit] = rayquery::TEST_BODIES.get();
+                    let [left, _] = RQ_CALLS_LEFT.get();
+                    bodies[0] += mask;
+                    bodies[1] += commit;
+                    bodies[2] += left.min(commit);
+                    if left < commit {
+                        lost.push(format!("{short} {left} of {commit}"));
+                    }
+                }
                 let (loads, rooted) = rayquery::TEST_TRI_VERTICES.get();
                 if loads > 0 {
                     vertex_programs += 1;
@@ -562,7 +726,16 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
     eprintln!(
         "hit-triangle vertices: programs {vertex_programs}, loads {vertex_loads}, on root structures {rooted_loads}; programs reading the pool (DARNER_HW_RT_POSITIONS=1) {pool_programs}"
     );
+    eprintln!(
+        "non-opaque bodies: by a lane mask {}, committing {}, with a live commit in the final program {}",
+        bodies[0], bodies[1], bodies[2]
+    );
+    eprintln!(
+        "first-lane reads in 32-bit bodies {}: the lane's own {}; scalar loads at an address so made {}",
+        own_lane[0], own_lane[1], own_lane[2]
+    );
     assert_eq!(invalid, 0, "every lifted program validates");
+    assert!(lost.is_empty(), "bodies whose commit the final program lost: {lost:?}");
 }
 
 /// `cargo test -p darner-shader --features host rayquery_tests -- --ignored`

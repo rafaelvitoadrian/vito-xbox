@@ -87,6 +87,12 @@ pub(crate) fn runs_in(list: &HostList) {
     list.first_use(KEY);
 }
 
+/// Whether `list` runs a shader that stores through a picked view (known
+/// with the switch on; `crate::host::q2`'s check).
+pub(crate) fn stores_in(list: &HostList) -> bool {
+    on() && list.used(KEY)
+}
+
 /// [`crate::pipeline::Translated::picks`]: not asked yet, asked, the answers.
 const UNKNOWN: u8 = 0;
 const ASKED: u8 = 1;

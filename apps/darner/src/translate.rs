@@ -74,6 +74,12 @@ struct Tally {
     ms_emitted: usize,
     ms_validated: usize,
     ms_pipelines: usize,
+    /// With `DARNER_MESH_PREPASS=1`: mesh programs the pre-pass takes, whose compute twins were
+    /// emitted too (and counted as compute programs).
+    twins: usize,
+    /// Of them, those whose thin mesh programs were emitted too (and checked apart from the
+    /// mesh programs' counts).
+    thins: usize,
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -135,6 +141,8 @@ impl Tally {
         self.ms_emitted += other.ms_emitted;
         self.ms_validated += other.ms_validated;
         self.ms_pipelines += other.ms_pipelines;
+        self.twins += other.twins;
+        self.thins += other.thins;
         for (k, n) in other.exports {
             *self.exports.entry(k).or_default() += n;
         }
@@ -402,6 +410,12 @@ pub fn run(
         "             {} emitted of {} mesh programs; {} validated, {} pipelines",
         t.ms_emitted, t.ms_programs, t.ms_validated, t.ms_pipelines
     );
+    if emit::mesh_prepass() {
+        println!(
+            "             {} mesh programs taken by the pre-pass (their twins counted as compute programs), {} thin programs",
+            t.twins, t.thins
+        );
+    }
     if !pairs.is_empty() {
         let host = Host::new(false).map_err(anyhow::Error::msg)?;
         let kept = lock(&kept);
@@ -923,6 +937,37 @@ fn translate_programs(
                             }
                             *counter(t, p.stage, 1) += 1;
                             check(shader, bytes, t, checks, label);
+                            // `DARNER_MESH_PREPASS=1`: beside the mesh program, its thin mesh
+                            // program (`... Ms thin`) and its compute twin (`... Ms prepass`).
+                            if p.stage == HwStage::Ms && emit::mesh_prepass() {
+                                let thin_label = || format!("{} thin", label());
+                                match emit::emit_mesh_prepass_thin(container, &p, &program, &s, &i, &r) {
+                                    Ok(Some(thin)) => {
+                                        t.thins += 1;
+                                        census_line(&thin_label(), &p, &program, &thin);
+                                        // (linked, where it must be, as the thin program)
+                                        emit::with_mesh_prepass_thin(|| check(thin, bytes, t, checks, thin_label));
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => t.fail(format!("pre-pass thin: {e}"), thin_label),
+                                }
+                                let label = || format!("{} prepass", label());
+                                match emit::emit_mesh_prepass_twin(container, &p, &program, &s, &i, &r) {
+                                    Ok(Some(twin)) => {
+                                        t.twins += 1;
+                                        census_line(&label(), &p, &program, &twin);
+                                        *counter(t, HwStage::Cs, 0) += 1;
+                                        *counter(t, HwStage::Cs, 1) += 1;
+                                        check(twin, bytes, t, checks, label);
+                                    }
+                                    Ok(None) => {
+                                        if t.list {
+                                            t.lines.push(format!("{}  not taken", label()));
+                                        }
+                                    }
+                                    Err(e) => t.fail(format!("pre-pass: {e}"), label),
+                                }
+                            }
                         }
                         Err(ShaderError::Unsupported { offset, what }) => t
                             .fail(format!("emit: {what}"), || {

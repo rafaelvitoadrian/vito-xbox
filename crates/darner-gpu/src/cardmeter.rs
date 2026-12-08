@@ -47,6 +47,10 @@ pub(crate) enum Kind {
     /// With [`times`] only: a list of ours, or a stretch of ours inside a
     /// title's list, the totals above do not name ([`Own`]).
     Own(Own),
+    /// `DARNER_MESH_PREPASS=auto`: one mesh draw of a program being measured
+    /// (its key, and its groups, 0 for an indirect draw's), timed alone
+    /// (`crate::mesh_prepass::probe_read`); in no total.
+    Probe(u32, u32),
 }
 
 /// What the layer's own lists and stretches timed with [`times`] are.
@@ -247,6 +251,12 @@ struct Meter {
     /// By pipeline since the last table: pixel shader invocations and
     /// primitives rasterized ([`pixels`]).
     pixels_by_pipeline: std::collections::HashMap<String, (u64, u64)>,
+    /// `DARNER_FEW_LISTS=all`: pairs whose list ended without its resolve
+    /// ([`end_named`]), and of those the ones whose list was given to the
+    /// queue since ([`submitted`]), resolved together in our present's list
+    /// ([`resolve_sent`]).
+    unresolved: std::collections::HashSet<u32>,
+    sent: std::collections::HashSet<u32>,
 }
 
 // SAFETY: host objects (free-threaded) and a mapping only read, behind a lock.
@@ -261,6 +271,18 @@ static METER: Mutex<Option<Option<Meter>>> = Mutex::new(None);
 /// keeps what it read first.
 pub(crate) fn on() -> bool {
     crate::toggled!("DARNER_CARD_METER")
+}
+
+/// `DARNER_CARD_METER=probes` (the launcher's default for play): only the
+/// mesh pre-pass's probes (`Kind::Probe`, what `DARNER_MESH_PREPASS=auto`
+/// decides by) and, with [`times`], the stretches of ours are timed; no
+/// title list, sync or compare list is. Timing every list (two timestamps
+/// and a resolve a list, ~300 lists a frame) cost the frame +0.8 to +2.4 ms
+/// in-run at native 1440p (`cm-ab`, `cm-ab-2`, 2026-12-08), so the card's
+/// time per frame is left to measuring runs (`DARNER_CARD_METER=1`).
+fn probes_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("DARNER_CARD_METER").is_ok_and(|v| v.trim() == "probes"))
 }
 
 /// Whether [`collect`] reads pairs while lists are not timed: when
@@ -326,6 +348,8 @@ fn make() -> Option<Meter> {
             stats_open: Default::default(),
             stats_wanted: Default::default(),
             pixels_by_pipeline: Default::default(),
+            unresolved: Default::default(),
+            sent: Default::default(),
             heap,
             back,
             mapped: mapped as usize,
@@ -413,7 +437,7 @@ pub(crate) fn line(frames: f64) {
 
 /// A list of `kind` begins here: the first timestamp of a pair.
 pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
-    if !on() || matches!(kind, Kind::Own(_)) && !times() {
+    if !on() || matches!(kind, Kind::Own(_)) && !times() || probes_only() && !matches!(kind, Kind::Probe(..) | Kind::Own(_)) {
         return Span::NONE;
     }
     let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
@@ -429,9 +453,11 @@ pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
     }
     let pair = m.next;
     m.next = (m.next + 1) % pairs();
+    m.unresolved.remove(&pair);
+    m.sent.remove(&pair);
     m.pending.push_back((pair, kind, std::time::Instant::now(), crate::queue::presented()));
     let _m = crate::marks::event(list, "card meter: begin");
-    crate::barstat::work(list, crate::barstat::Work::Other);
+    crate::barstat::bookkeeping(list);
     // SAFETY: an open list and our query heap.
     unsafe { list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, pair * 2) };
     Span(pair)
@@ -448,13 +474,108 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
         return;
     };
     let _m = crate::marks::event(list, "card meter: end");
-    crate::barstat::work(list, crate::barstat::Work::Other);
+    crate::barstat::bookkeeping(list);
     // SAFETY: an open list, our heap and our read-back buffer, the pair's
     // own sixteen bytes of it.
     unsafe {
         list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1);
         list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2, 2, &m.back, u64::from(span.0) * 16);
     }
+    if crate::host::few::tracking() {
+        crate::host::few::add(crate::host::few::RESOLVES, 1);
+    }
+}
+
+/// [`end`] without the resolve: the pair waits for [`resolve_sent`]
+/// (`DARNER_FEW_LISTS=all`).
+fn end_unresolved(list: &ID3D12GraphicsCommandList, span: Span) {
+    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(m)) = meter.as_mut() else {
+        return;
+    };
+    let _m = crate::marks::event(list, "card meter: end, resolved later");
+    crate::barstat::bookkeeping(list);
+    // SAFETY: an open list and our heap.
+    unsafe { list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1) };
+    m.unresolved.insert(span.0);
+}
+
+/// Whether title lists' pairs are resolved once a frame, in our present's
+/// list, rather than each by its own list (`DARNER_FEW_LISTS=all`). Only with
+/// one queue for the title's lists: the present's list then runs after every
+/// list given to the queue before it was closed (see [`resolve_sent`]).
+fn batch_resolves() -> bool {
+    crate::host::few_resolves()
+}
+
+/// The lists whose pairs are `pairs` were given to the queue (their
+/// submission was prepared under the submission lock, and is sent before any
+/// submission prepared after it: `crate::host::Host::submit`).
+pub(crate) fn submitted(pairs: impl Iterator<Item = u32>) {
+    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(m)) = meter.as_mut() else {
+        return;
+    };
+    if m.unresolved.is_empty() {
+        return;
+    }
+    for pair in pairs {
+        if m.unresolved.remove(&pair) {
+            m.sent.insert(pair);
+        }
+    }
+}
+
+/// The list of `pair` was left out of its submission (`DARNER_FEW_LISTS`):
+/// it never runs, its pair is never resolved.
+pub(crate) fn left_out(pair: u32) {
+    if pair == u32::MAX {
+        return;
+    }
+    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(Some(m)) = meter.as_mut() {
+        m.unresolved.remove(&pair);
+    }
+}
+
+/// Our present's list, about to close: the pairs of every list given to the
+/// queue before now are resolved here, a call per run of places. Ordering:
+/// each of those lists' submissions was prepared (and its pairs noted,
+/// [`submitted`]) under the submission lock before this list closed, and the
+/// submission this list goes in is prepared after it under that lock and
+/// sent behind everything published (`wait_sent`): so every list whose pair
+/// is resolved here ran its `EndQuery` calls on the same queue before this.
+/// (Not with a second queue for the title's lists: [`batch_resolves`].)
+pub(crate) fn resolve_sent(list: &ID3D12GraphicsCommandList) {
+    let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(Some(m)) = meter.as_mut() else {
+        return;
+    };
+    if m.sent.is_empty() {
+        return;
+    }
+    let mut places: Vec<u32> = m.sent.drain().collect();
+    places.sort_unstable();
+    let _m = crate::marks::event_n(list, "card meter: resolves of the frame", places.len() as u64);
+    crate::barstat::bookkeeping(list);
+    let mut calls = 0u64;
+    let mut at = 0;
+    while at < places.len() {
+        let first = places[at];
+        let mut last = first;
+        while at + 1 < places.len() && places[at + 1] == last + 1 {
+            at += 1;
+            last = places[at];
+        }
+        at += 1;
+        // SAFETY: an open list, our heap and read-back buffer; the pairs'
+        // own bytes; every query named was ended on this queue before.
+        unsafe {
+            list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, first * 2, (last - first + 1) * 2, &m.back, u64::from(first) * 16);
+        }
+        calls += 1;
+    }
+    crate::host::few::add(crate::host::few::RESOLVES_BATCHED, calls);
 }
 
 /// The lists of these pairs were sent on a compute queue of the title's.
@@ -544,7 +665,7 @@ pub(crate) fn begin_named(list: &ID3D12GraphicsCommandList, name: &str) -> Span 
                 && let Some(stats) = m.stats.as_ref()
                 && unsafe { list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT
             {
-                crate::barstat::work(list, crate::barstat::Work::Other);
+                crate::barstat::bookkeeping(list);
                 // SAFETY: an open list and our heap; spans of a list do not
                 // overlap (the one before ended where this one begins).
                 unsafe { list.BeginQuery(&stats.0, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, span.0) };
@@ -568,7 +689,7 @@ pub(crate) fn end_pipeline(list: &ID3D12GraphicsCommandList, span: Span, cmds: u
         if m.stats_open.remove(&span.0)
             && let Some(stats) = m.stats.as_ref()
         {
-            crate::barstat::work(list, crate::barstat::Work::Other);
+            crate::barstat::bookkeeping(list);
             // SAFETY: the query this list began ([`begin_named`]); the
             // span's own 88 bytes of our read-back buffer.
             unsafe {
@@ -676,7 +797,8 @@ fn named_pipeline(pipeline: &str, programs: &std::collections::HashMap<String, S
 /// so barriers and waits between them count to the one before), the 60
 /// largest with their draws and dispatches and the title's program names,
 /// then the same summed by the lead program's name (a pass of many
-/// pipelines of one program, such as material variants), the 40 largest.
+/// pipelines of one program, such as material variants), the 40 largest,
+/// then the whole table summed by render stage ([`by_stage`]).
 fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, frames: f64) {
     let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let mut rows: Vec<(String, (u64, u64, u64))> = table.into_iter().collect();
@@ -723,6 +845,29 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
             c as f64 / frames
         );
     }
+    for (class, (us, c)) in by_stage(&rows, &programs) {
+        tracing::info!("  card class {class}: {:.2} ms a frame, {:.1} calls a frame", us as f64 / 1e3 / frames, c as f64 / frames);
+    }
+}
+
+/// [`pipeline_report`]'s rows summed by the render stage of their lead
+/// program (`crate::gpuskip::stage_name`, the classes of `DARNER_GPU_SKIP`):
+/// the card's microseconds and the draws and dispatches, every row counted,
+/// the most time first.
+fn by_stage(
+    rows: &[(String, (u64, u64, u64))],
+    programs: &std::collections::HashMap<String, String>,
+) -> Vec<(&'static str, (u64, u64))> {
+    let mut by: std::collections::HashMap<&'static str, (u64, u64)> = Default::default();
+    for (pipeline, (_, us, c)) in rows {
+        let compute = pipeline_shaders(pipeline).any(|(stage, _)| stage == "compute");
+        let e = by.entry(crate::gpuskip::stage_name(&named_pipeline(pipeline, programs).0, compute)).or_default();
+        e.0 += us;
+        e.1 += c;
+    }
+    let mut rows: Vec<_> = by.into_iter().collect();
+    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
+    rows
 }
 
 /// [`pixels`]' sums by pipeline, summed by the lead program's name: pixel
@@ -775,7 +920,11 @@ pub(crate) fn end_named(list: &ID3D12GraphicsCommandList, span: Span, names: &st
     if span.0 == u32::MAX {
         return;
     }
-    end(list, span);
+    if batch_resolves() {
+        end_unresolved(list, span);
+    } else {
+        end(list, span);
+    }
     let name = name_of(names);
     let class = times().then(|| pass_class(names) as u8);
     let mut meter = METER.lock().unwrap_or_else(|e| e.into_inner());
@@ -893,7 +1042,7 @@ pub(crate) fn collect() {
             continue;
         }
         let us = micros(begin, end, m.frequency);
-        if timing && !matches!(kind, Kind::Pipeline) && us > 0 {
+        if timing && !matches!(kind, Kind::Pipeline | Kind::Probe(..)) && us > 0 {
             spans.push((begin, end));
         }
         if let Some(by_step) = by_step.as_mut()
@@ -902,6 +1051,7 @@ pub(crate) fn collect() {
             by_step.push((recorded, us, matches!(kind, Kind::Lists)));
         }
         match kind {
+            Kind::Probe(key, groups) => crate::mesh_prepass::probe_read(key, groups, us),
             Kind::Sync => {
                 TOTALS[0].fetch_add(us, Relaxed);
                 TOTALS[1].fetch_add(1, Relaxed);
@@ -922,6 +1072,8 @@ pub(crate) fn collect() {
                 }
                 TOTALS[4].fetch_add(us, Relaxed);
                 TOTALS[5].fetch_add(1, Relaxed);
+                // `DARNER_OVERLAP_CENSUS=1`: a title list of a sampled frame's time.
+                crate::overlap::card_read(pair, us);
                 #[cfg(any(feature = "diagnostics", feature = "ab"))]
                 if let Some(by_phase) = by_phase.as_mut() {
                     by_phase.push((recorded, us));
@@ -1083,6 +1235,35 @@ mod tests {
         let s = D3D12_QUERY_DATA_PIPELINE_STATISTICS { PSInvocations: 9, CPrimitives: 4, CInvocations: 6, ..Default::default() };
         assert_eq!(pixel_counts(&s), (9, 4));
         assert_eq!(STATS_BYTES, 88);
+    }
+
+    #[test]
+    fn the_whole_table_is_summed_by_render_stage() {
+        let programs: std::collections::HashMap<String, String> = [
+            ("aa".to_string(), "MS_VS_TransformD".to_string()),
+            ("bb".to_string(), "PS_DeferredTextured".to_string()),
+            ("cc".to_string(), "CS_BatchCullMeshlets".to_string()),
+            ("dd".to_string(), "PS_Textured_Eight".to_string()),
+        ]
+        .into();
+        let rows = vec![
+            ("[mesh aa, pixel bb]".to_string(), (1, 300, 20)),
+            ("[mesh aa, pixel bb-mask]".to_string(), (1, 100, 5)),
+            ("[compute cc]".to_string(), (2, 250, 2)),
+            ("[mesh aa, pixel dd]".to_string(), (1, 50, 3)),
+            ("[compute ee]".to_string(), (1, 10, 1)),
+            ("[vertex ff, pixel gg]".to_string(), (1, 10, 4)),
+        ];
+        assert_eq!(
+            by_stage(&rows, &programs),
+            vec![
+                ("gbuffer", (400, 25)),
+                ("culling", (250, 2)),
+                ("forward", (50, 3)),
+                ("other-compute", (10, 1)),
+                ("other-draws", (10, 4)),
+            ]
+        );
     }
 
     #[test]

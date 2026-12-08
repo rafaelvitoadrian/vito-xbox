@@ -38,6 +38,15 @@ const UAV_SPARE_LIMITED: u64 = 128 << 20;
 /// Largest single scratch UAV buffer rounded to a power of two and cached.
 const UAV_SPARE_MAX_ITEM: u64 = 16 << 20;
 
+/// The largest buffer [`UAV_SPARE`] keeps: [`UAV_SPARE_MAX_ITEM`], and with
+/// `DARNER_MESH_PREPASS` on 128 MiB, the most a recording's buffer of mesh
+/// records takes (`crate::mesh_prepass::buffer_bytes`, powers of two from
+/// 1 MiB): made anew for every recording, a few a frame would each cost a
+/// `CreateCommittedResource` and its wait on a list thread.
+fn max_item() -> u64 {
+    if crate::mesh_prepass::on() { UAV_SPARE_MAX_ITEM.max(128 << 20) } else { UAV_SPARE_MAX_ITEM }
+}
+
 /// Warm floor retained under mild pressure or 10 s idle-watermark trims so
 /// steady-state command list churn does not fall back to `mapped()` stalls.
 const UAV_SPARE_WARM_FLOOR: u64 = 16 << 20;
@@ -105,7 +114,7 @@ pub(super) fn take_uav(host: &Host, size: u64) -> Option<ID3D12Resource> {
 /// [`take_uav`], before the card ledger is told whose the buffer is now.
 fn take_uav_from(host: &Host, size: u64) -> Option<ID3D12Resource> {
     if uav_pool()
-        && size <= UAV_SPARE_MAX_ITEM
+        && size <= max_item()
         && let Some(buffer) = UAV_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size)
     {
         UAV_SPARE_STATS[0].fetch_add(1, Ordering::Relaxed);
@@ -140,7 +149,7 @@ pub(super) fn give_uavs(buffers: Vec<(ID3D12Resource, u64)>) {
     {
         let mut spare = UAV_SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (buffer, size) in buffers {
-            let rejected = if pool_on && size <= UAV_SPARE_MAX_ITEM {
+            let rejected = if pool_on && size <= max_item() {
                 crate::cardledger::retag(&buffer, crate::cardledger::Kind::UavPool);
                 // Asked for by no one while it is kept; the next taker says what it needs.
                 crate::cardledger::asked(&buffer, size);

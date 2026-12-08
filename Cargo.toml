@@ -100,6 +100,15 @@ codegen-units = 16
 # build takes 10-15 minutes.
 # The rust developers are adamant that this is slower, but I didn't notice any
 # significant FPS drop
+# The card-time build (`cargo build --locked --profile thin -p darner`): ThinLTO
+# across crates and several codegen units, kept apart from the release build.
+# For runs that compare the card's time, where the processor is not the limit;
+# figures of the processor's time per draw still come from the release build.
+[profile.thin]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 [profile.fast]
 inherits = "release"
 lto = false

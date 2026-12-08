@@ -68,6 +68,13 @@ impl World {
     }
 }
 
+thread_local! {
+    /// What a test's volume texture holds: for a one-channel `image_load` with three
+    /// coordinates (x, y, z), the texel given the world's seed, in place of the world's value.
+    /// Unset, every image read is the world's.
+    pub(crate) static TEXELS: std::cell::Cell<Option<fn(u64, [u32; 3]) -> u32>> = const { std::cell::Cell::new(None) };
+}
+
 /// The outcome of one run.
 #[derive(Debug, Clone)]
 pub(crate) struct Run {
@@ -1210,6 +1217,10 @@ impl<'a> Wave<'a> {
                     let x = self.world.read(mem, key, at.wrapping_add(u64::from(k) << 8 | u64::from(dmask)));
                     self.vw(d + k, l, x);
                 }
+            } else if dmask == 1
+                && let Some(texel) = self.texel(name, addr, l)
+            {
+                self.vw(d, l, texel);
             } else {
                 let mut k = 0u16;
                 for c in 0..4u64 {
@@ -1226,6 +1237,19 @@ impl<'a> Wave<'a> {
             }
         }
         Ok(())
+    }
+
+    /// [`TEXELS`]' value for lane `l` of a one-channel `image_load` with three coordinates of
+    /// a dword each, when a test set it.
+    fn texel(&self, name: &str, addr: &[Operand], l: usize) -> Option<u32> {
+        let texels = TEXELS.get()?;
+        let mut at = [0u32; 3];
+        let [x, y, z] = addr else { return None };
+        for (c, op) in at.iter_mut().zip([x, y, z]) {
+            let Operand::Vector { reg, dwords: 1 } = *op else { return None };
+            *c = self.vr(reg, l);
+        }
+        name.starts_with("image_load").then(|| texels(self.world.seed, at))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2012,6 +2036,54 @@ fn refused_programs_fold_exactly() {
         assert_ne!(a.memory, b.memory, "{hash}: another group's run compares the same");
     }
     eprintln!("{seen} of {} programs found", REFUSED.len());
+}
+
+/// The forms of `emit::cost::Rewrite::LegacyFma` against this model's `v_mul_legacy_f32`
+/// ([`legacy_mul`]), bit for bit, with `FMad` fused (one rounding, as `f32::mul_add`): a
+/// nonzero finite constant times any float (sampled, every float of the two lowest exponents
+/// where a product can underflow, and the specials), two finite factors, and one finite
+/// factor tested alone against any other. Only NaN payloads may differ.
+#[test]
+fn legacy_fma_forms_are_exact() {
+    use crate::emit::cost::{FmaForm, legacy_fma_form};
+    let same = |got: f32, want: f32| got.to_bits() == want.to_bits() || got.is_nan() && want.is_nan();
+    let fma = |a: f32, b: f32| a.mul_add(b, 0.0);
+    let tested = |t: f32, a: f32, b: f32| if t == 0.0 { 0.0 } else { fma(a, b) };
+    let specials = [0x0000_0000u32, 0x8000_0000, 0x7F80_0000, 0xFF80_0000, 0x7FC0_0000, 0xFFC0_0001, 0x0000_0001, 0x8000_0001, 0x007F_FFFF, 0x7F7F_FFFF, 0xFF7F_FFFF];
+    let mut xs: Vec<u32> = specials.to_vec();
+    xs.extend((0..1u32 << 18).map(|i| (i as u64 * 0x9E37_79B9 % (1u64 << 32)) as u32));
+    for m in (0..1u32 << 24).step_by(97) {
+        xs.extend([m, m | 0x8000_0000]);
+    }
+    let constants = [0.5f32, -0.5, 0.25, 1.0, -1.0, 2.0, -3.0, 1e-30, -1e-38, f(1).abs(), 255.0, f(0x7F7F_FFFF)];
+    for &k in &constants {
+        assert_eq!(legacy_fma_form(true, false, Some(k), None, true, false), FmaForm::Fma);
+        for &x in &xs {
+            let x = f(x);
+            assert!(same(fma(k, x), legacy_mul(k, x)), "k {:#010x} x {:#010x}", k.to_bits(), x.to_bits());
+            assert!(same(fma(x, k), legacy_mul(x, k)), "x {:#010x} k {:#010x}", x.to_bits(), k.to_bits());
+        }
+    }
+    // two finite factors; one finite factor (tested) and any other
+    let finite: Vec<f32> = xs.iter().map(|&b| f(b)).filter(|x| x.is_finite()).step_by(61).collect();
+    for &a in &finite {
+        for &b in specials.iter().map(|&b| f(b)).chain(finite.iter().copied().step_by(173)).collect::<Vec<_>>().iter() {
+            if b.is_finite() {
+                assert!(same(fma(a, b), legacy_mul(a, b)), "a {:#010x} b {:#010x}", a.to_bits(), b.to_bits());
+            }
+            assert!(same(tested(a, a, b), legacy_mul(a, b)), "tested a {:#010x} b {:#010x}", a.to_bits(), b.to_bits());
+            assert!(same(tested(a, b, a), legacy_mul(b, a)), "tested b {:#010x} a {:#010x}", b.to_bits(), a.to_bits());
+        }
+    }
+    assert_eq!(legacy_fma_form(true, false, None, None, true, false), FmaForm::TestA);
+    assert_eq!(legacy_fma_form(true, false, None, None, false, true), FmaForm::TestB);
+    assert_eq!(legacy_fma_form(true, false, Some(0.0), None, true, false), FmaForm::TestA);
+    assert_eq!(legacy_fma_form(true, false, Some(f32::INFINITY), None, false, false), FmaForm::No);
+    assert_eq!(legacy_fma_form(true, true, None, None, false, false), FmaForm::Plain);
+    assert_eq!(legacy_fma_form(false, true, Some(2.0), None, true, true), FmaForm::No);
+    // where the multiply-add is not fused, a product that underflows keeps no sign
+    assert_eq!(legacy_mul(-0.5, f(1)).to_bits(), 0x8000_0000);
+    assert_eq!(fma(-0.5, f(1)).to_bits(), 0x8000_0000);
 }
 
 /// The host forms of `emit::cost::Rewrite::LegacyMulForms` against this model's

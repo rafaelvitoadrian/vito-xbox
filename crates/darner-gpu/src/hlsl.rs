@@ -262,6 +262,18 @@ pub(crate) fn dxc_compile(name: &str, source: &str) -> windows::core::Result<Vec
 
 /// [`dxc_compile`] of function `entry` for `target` (a 6.x target).
 pub(crate) fn dxc_compile_for(name: &str, source: &str, entry: &str, target: &str) -> windows::core::Result<Vec<u8>> {
+    dxc_compile_with(name, source, entry, target, &[])
+}
+
+/// [`dxc_compile_for`] with `extra` arguments after the usual ones (`-Gis`: no fast-math
+/// flags, so the code keeps every float operation as written, as the translator's does).
+pub(crate) fn dxc_compile_with(
+    name: &str,
+    source: &str,
+    entry: &str,
+    target: &str,
+    extra: &[&str],
+) -> windows::core::Result<Vec<u8>> {
     use windows::Win32::Graphics::Direct3D::Dxc::{
         CLSID_DxcCompiler, DXC_CP_UTF8, DxcBuffer, IDxcCompiler3, IDxcResult,
     };
@@ -294,7 +306,9 @@ pub(crate) fn dxc_compile_for(name: &str, source: &str, entry: &str, target: &st
         // ambient light's `raise` came here and failed ("operands for short-circuiting logical binary
         // operator must be scalar"), so the whole stand-in was off; with 2018 every helper the system's
         // compiler refused compiled here (2026-12-01).
-        let arguments = [w!("-T"), PCWSTR(target.as_ptr()), w!("-E"), PCWSTR(entry.as_ptr()), w!("-O3"), w!("-HV"), w!("2018")];
+        let extra: Vec<windows::core::HSTRING> = extra.iter().map(|a| windows::core::HSTRING::from(*a)).collect();
+        let mut arguments = vec![w!("-T"), PCWSTR(target.as_ptr()), w!("-E"), PCWSTR(entry.as_ptr()), w!("-O3"), w!("-HV"), w!("2018")];
+        arguments.extend(extra.iter().map(|a| PCWSTR(a.as_ptr())));
         let result: IDxcResult = compiler.Compile(&buffer, Some(&arguments), None)?;
         if let Err(e) = result.GetStatus()?.ok() {
             if let Ok(errors) = result.GetErrorBuffer() {

@@ -39,6 +39,14 @@ mod capture;
 #[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
+mod overlap;
+/// Second host copies by frame parity, checked (`DARNER_FRAME_TWINS=check`).
+#[cfg(windows)]
+mod twins;
+/// The game's passes by the call site that records a list (`DARNER_PASS_TABLE`).
+#[cfg(windows)]
+mod passes;
+#[cfg(windows)]
 mod clobber;
 #[cfg(windows)]
 mod chain;
@@ -224,7 +232,12 @@ pub mod hwrt;
 mod indirect;
 #[cfg(windows)]
 mod hlsl;
+/// The card's FMax and FMin against the console's order of the zeros (`DARNER_NATIVE_MAX_MIN=auto`).
+#[cfg(windows)]
+mod maxmin;
 mod mesh_rest;
+#[cfg(windows)]
+mod mesh_prepass;
 #[cfg(windows)]
 mod inplace;
 pub(crate) mod gpu_owned;

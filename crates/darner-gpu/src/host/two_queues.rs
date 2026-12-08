@@ -257,20 +257,13 @@ impl Plan {
 /// Whether giving it a host queue of its own is worth the work it takes is
 /// what this plan is for: how many submissions would go there, how many
 /// would stay for what they hold, and how many waits between the queues
-/// it would take. `DARNER_ASYNC_QUEUE=1` (the queue itself) is not built:
-/// it plans and says so.
+/// it would take. The queue itself is `super::q2` (`DARNER_ASYNC_QUEUE=serial`,
+/// `=1`, `=check`).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| match std::env::var("DARNER_ASYNC_QUEUE").as_deref() {
         Ok("plan") => {
             tracing::info!("submissions are planned for a compute queue beside the direct queue (DARNER_ASYNC_QUEUE=plan); everything runs as before");
-            true
-        }
-        Ok("1") => {
-            tracing::warn!(
-                "DARNER_ASYNC_QUEUE=1: the title's compute work on a host compute queue is not built (its lists are recorded as \
-                 direct lists); planned only, as with DARNER_ASYNC_QUEUE=plan, and everything runs on the direct queue"
-            );
             true
         }
         _ => false,

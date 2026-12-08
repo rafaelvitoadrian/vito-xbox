@@ -203,6 +203,33 @@ const SETTINGS: &[(&str, &str)] = &[
     // showed flickering shadows here and there (the user; with it left out, and with all three
     // restored passes left out, none; with only the defragmentation left out, still there).
     ("DARNER_LEAVE_OUT", "731a39171b568298"),
+    // The clamps charge a group whose records all fit the budget in one step (larpcity's
+    // "whole group fits"; the records come out the same): card -2.10 ms on the route at native
+    // 1440p, in every cycle of the in-run A/B (`card2-*`, 2026-12-07); no change at a
+    // standstill (`sab-clamp_fits`). `DARNER_CLAMP_FITS=0` restores the walk.
+    ("DARNER_CLAMP_FITS", "1"),
+    // The translator's exact trims (2026-12-07): legacy products as one multiply-add where a
+    // factor is provably finite (exact under the card's fused multiply-add), buffer accesses
+    // bounded by the card's own view (the view ends where the console's does), the view-start
+    // table read once and out of loops, and the card's own min/max where a startup probe finds
+    // it orders the zeros as the console (`auto`). Together at native 1440p: card -1.5 ms at a
+    // standstill (`nat-*`), -3.3 ms on the route (`rn-*`), frames over 40 ms 193-273 -> 54-73
+    // per 1000; pictures as base against base. Each `=0` restores its old form.
+    ("DARNER_LEGACY_FMA", "1"),
+    ("DARNER_VIEW_END_BOUND", "1"),
+    ("DARNER_META_HOIST", "1"),
+    ("DARNER_NATIVE_MAX_MIN", "auto"),
+    // The mesh pre-pass for the mesh programs whose groups measure long (`auto`, about 20 of
+    // them): their vertex work runs as a compute twin in batches, the draw only copies its
+    // records; the same picture. Card -0.4 ms at a standstill at native 1440p (`o1-auto-*`
+    // 19.76-20.01 against `o1-base-*` 20.14-20.51, 2026-12-07), list CPU unchanged; taking
+    // every mesh program (`=1`) gains nothing. `DARNER_MESH_PREPASS=0` leaves it out.
+    ("DARNER_MESH_PREPASS", "auto"),
+    // The card meter times only the pre-pass's probes in play, not every list
+    // (two timestamps and a resolve a list cost the frame +0.8 to +2.4 ms
+    // in-run, `cm-ab`, `cm-ab-2`, 2026-12-08). `DARNER_CARD_METER=1` times
+    // every list again (measuring runs: the card's time per frame).
+    ("DARNER_CARD_METER", "probes"),
     // Pipelines the title makes are written down, for `darner warm`
     ("DARNER_PIPELINE_BOOK", "1"),
     // Memory stack (skornuta): texture slots left unused are given back, old command allocators

@@ -520,6 +520,27 @@ pub(crate) struct HostHeap {
     /// waited for most (5.6 % of their time, profile waits-1: each descriptor
     /// made for a draw takes it, and lets go of what the slot held under it).
     kept: Box<[Mutex<Option<ID3D12Resource>>]>,
+    /// `DARNER_FRAME_TWINS=1` (`crate::twins`, stage T1c): the title slots
+    /// (view heaps only) whose held resource (`kept`) was copy A of a pair
+    /// when it was set. Set and cleared under the slot's lock where `kept`
+    /// is ([`HostHeap::keep`]), and set for the slots that showed a copy A
+    /// before its pair was registered ([`HostHeap::note_twinned`]). A bit is
+    /// read as set only while the slot still shows a registered copy A
+    /// (`crate::twins::twinned_raw`): a pair let go leaves no stale bit. A
+    /// table spanning a set bit is made for the list that binds it.
+    twinned: Slots,
+    /// `DARNER_FRAME_TWINS=1`: the title slots tables bound in place by lists
+    /// of parity B spanned, by the lists' frame modulo 3 (the set of the
+    /// frame after a frame first seen is cleared then; `inplace_frame` is the
+    /// latest frame seen), [`HostHeap::bound_in_place`].
+    inplace: [Slots; 3],
+    inplace_frame: std::sync::atomic::AtomicU64,
+    /// `DARNER_FRAME_TWINS=1`: per title slot, a serial moved by every write
+    /// of the host slot ([`HostHeap::cpu_unsettled`]): a table kept for
+    /// twins (`crate::draw::TwinTables`) is used again while the serials of
+    /// its span sum as they did when it was made ([`HostHeap::serials`]).
+    /// Empty without the switch and in sampler heaps.
+    serial: Box<[std::sync::atomic::AtomicU32]>,
     /// Two-level 64-bit bitmap allocator for dynamic slots (taken by lists
     /// not yet reset), with its next-fit cursor and `too_long` watermark.
     next: Mutex<DynamicSlots>,
@@ -765,7 +786,7 @@ fn begun_before(view: &View) -> Option<u64> {
     let View::Shader(resource, _) = shader else {
         return None;
     };
-    let texture = crate::resource::host_resource(resource as crate::object::This)?;
+    let texture = crate::resource::look_resource(resource as crate::object::This)?;
     crate::pool::begun_before(texture)
 }
 
@@ -4166,6 +4187,12 @@ impl HostHeap {
             away: Mutex::default(),
             gone_slots: Mutex::default(),
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
+            twinned: Slots::new(if sampler { 0 } else { count as usize }),
+            inplace: [(); 3].map(|()| Slots::new(if sampler { 0 } else { count as usize })),
+            inplace_frame: std::sync::atomic::AtomicU64::new(0),
+            serial: (0..if sampler || !crate::twins::copies() { 0 } else { count })
+                .map(|_| std::sync::atomic::AtomicU32::new(0))
+                .collect(),
             next: Mutex::new(DynamicSlots::new(extra)),
             free: std::sync::atomic::AtomicU32::new(extra),
             strides,
@@ -5567,7 +5594,7 @@ impl HostHeap {
             && let Some((view, key)) = self.prepare_texture_slot(index, handle)
             && let Some(View::Shader(resource, _)) = placed_texture(&view).or(Some(view))
             && crate::resource::buffer_bytes(resource as crate::object::This).is_none()
-            && crate::resource::host_resource(resource as crate::object::This).is_some_and(crate::pool::fresh)
+            && crate::resource::look_resource(resource as crate::object::This).is_some_and(crate::pool::fresh)
             && !crate::texture::ahead::there(resource as crate::object::This)
         {
             return self.texture_slot_show_after(list, index, handle, key);
@@ -6888,6 +6915,14 @@ impl HostHeap {
     /// Whether it was made (a view of a texture that was not shows the
     /// neutral texture: [`HostHeap::table_slot_unmade`]).
     pub(crate) fn make_at(&self, index: u32, view: &View) -> bool {
+        self.make_at_in(index, view, None)
+    }
+
+    /// [`HostHeap::make_at`] for host list `list` (a table made for it):
+    /// with `DARNER_FRAME_TWINS=1` a twinned texture's view is of the list's
+    /// copy ([`VIEW_LIST`]).
+    pub(crate) fn make_at_in(&self, index: u32, view: &View, list: Option<&crate::host::HostList>) -> bool {
+        let _for = ForList::of(list);
         let mut bias = 0;
         let kept = make_twinned(view, self.at(index), self.twin(index), Some(&mut bias));
         let made = kept.is_some();
@@ -7045,6 +7080,8 @@ impl HostHeap {
     /// into `batch` so a table's views copy in one `CopyDescriptors` call.
     /// `fast`: [`fast_list_views`] as the caller read it (and settled for).
     #[allow(clippy::too_many_arguments)]
+    /// `list`: the host list the table is made for (`DARNER_FRAME_TWINS=1`:
+    /// views of twinned textures are of its copies).
     pub(crate) fn make_listed_batched(
         &self,
         recording: u64,
@@ -7054,8 +7091,9 @@ impl HostHeap {
         index: u32,
         batch: &mut CopyBatch,
         fast: bool,
+        list: Option<&crate::host::HostList>,
     ) -> Option<(Listed, Option<CachedBufCopy>)> {
-        self.make_listed_inner(recording, list_epoch, tested_depth, words, index, Some(batch), fast)
+        self.make_listed_inner(recording, list_epoch, tested_depth, words, index, Some(batch), fast, list)
     }
 
     /// Makes slot `index` (a dynamic one) the view the record `words` names,
@@ -7065,7 +7103,13 @@ impl HostHeap {
     /// `None` (the slot is not made): not a view kept so.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn make_listed(&self, recording: u64, words: [u32; 3], index: u32) -> Option<Listed> {
-        self.make_listed_inner(recording, 0, 0, words, index, None, fast_list_views()).map(|(l, _)| l)
+        self.make_listed_inner(recording, 0, 0, words, index, None, fast_list_views(), None).map(|(l, _)| l)
+    }
+
+    /// [`HostHeap::make_listed`] for host list `list` (tests of frame twins).
+    #[cfg(test)]
+    pub(crate) fn make_listed_in(&self, recording: u64, words: [u32; 3], index: u32, list: &crate::host::HostList) -> Option<Listed> {
+        self.make_listed_inner(recording, 0, 0, words, index, None, fast_list_views(), Some(list)).map(|(l, _)| l)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7078,10 +7122,17 @@ impl HostHeap {
         index: u32,
         mut batch: Option<&mut CopyBatch>,
         fast: bool,
+        list: Option<&crate::host::HostList>,
     ) -> Option<(Listed, Option<CachedBufCopy>)> {
         if self.sampler {
             return None;
         }
+        // `DARNER_FRAME_TWINS=1`: views of twinned textures are made of the
+        // list's copies ([`VIEW_LIST`]); what the thread made holds good for
+        // one parity and one generation of the pairs (`crate::twins::views_key`;
+        // 0 without the switch).
+        let _for = ForList::of(list);
+        let twins_key = list.map_or(0, |l| crate::twins::views_key(&l.frame_twins));
         // A constant buffer view named whole by its record is never kept
         // (below): not looked for. (Its list views are cleared, if due, at the
         // next record that is looked for.)
@@ -7106,6 +7157,17 @@ impl HostHeap {
                 }
                 views.made.clear();
                 (views.way, views.recording, views.frame) = (way, 0, u64::MAX);
+            }
+            // `DARNER_FRAME_TWINS=1`: made for another parity, or before a
+            // pair changed: none of them is used again.
+            if views.twins != twins_key {
+                if let Some(b) = batch.as_deref_mut() {
+                    b.flush();
+                }
+                views.made.clear();
+                views.twins = twins_key;
+                #[cfg(test)]
+                LIST_VIEWS_TWIN_CLEARS.with(|n| n.set(n.get() + 1));
             }
             let shadow_gen = crate::shadow::changes();
             if way & ListViews::FRAME != 0 {
@@ -7184,6 +7246,35 @@ impl HostHeap {
                 };
                 (listed, buf_copy)
             };
+            // `DARNER_FRAME_TWINS=1`: a view of a texture twinned now (or
+            // made of a pair's copy then) that is not of the copy this list's
+            // recording uses (which may have chosen before this thread made
+            // the view) is made again in its slot.
+            if twins_key != 0
+                && let Some(made) = views.made.get_mut(&words)
+                && made.tex != 0
+                && twin_copy_of(made.tex, list) != made.copy
+            {
+                if let Some(b) = batch.as_deref_mut() {
+                    b.flush();
+                }
+                let at = made.at;
+                let slot_main = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + at as usize * views.step };
+                let slot_twin = stage_raw_twins.then(|| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: views.start + (at + 1) as usize * views.step });
+                let mut bias = 0;
+                match make_twinned(&made.view, slot_main, slot_twin, Some(&mut bias)) {
+                    Some(kept) => {
+                        made.stride_word = view_stride_word(&made.view) | (bias << darner_shader::emit::VIEW_START_SHIFT);
+                        made.kept = kept;
+                        made.copy = twin_copy_of(made.tex, list);
+                    }
+                    None => {
+                        // (Its slot is no view now: none of them is used again.)
+                        views.made.clear();
+                        return None;
+                    }
+                }
+            }
             if fast {
                 let views_start = views.start;
                 let views_step = views.step;
@@ -7252,6 +7343,10 @@ impl HostHeap {
             let kept = make_twinned(&view, views.slot(at), twin_slot, Some(&mut bias))?;
             let stride_word = view_stride_word(&view) | (bias << darner_shader::emit::VIEW_START_SHIFT);
             let texture = is_texture_view(&view);
+            // (`DARNER_FRAME_TWINS=1`: the title texture it views and, if
+            // twinned, the copy it was made of; checked when used again.)
+            let tex = if twins_key != 0 { view_texture(&view) } else { 0 };
+            let copy = twin_copy_of(tex, list);
             let buf_copy = if fast && !texture && matches!(view, View::Placed(..)) && placed_texture(&view).is_none() {
                 buffer_copy(&view)
             } else {
@@ -7264,12 +7359,38 @@ impl HostHeap {
                 tabled: None,
                 ready_recording: recording,
             };
-            let entry = ListView { view, at, twin, stride_word, kept, listed, shadow_gen, buf_copy };
+            let entry = ListView { view, at, twin, stride_word, kept, listed, shadow_gen, buf_copy, tex, copy };
             let result = emit(&entry, views, &mut batch);
             views.made.insert(words, entry);
             Some(result)
         })
     }
+}
+
+/// The title texture a view is of (through a placed view's texture), 0 if
+/// none.
+fn view_texture(view: &View) -> usize {
+    match view {
+        View::Shader(r, _) | View::Unordered(r, ..) => *r,
+        View::Placed(..) => placed_texture(view).map_or(0, |v| view_texture(&v)),
+        _ => 0,
+    }
+}
+
+/// `DARNER_FRAME_TWINS=1`: of title texture `tex` (0: none), if it is
+/// twinned now, the copy (its address) a view made for host list `list`
+/// describes: the one the list's recording uses (`crate::resource::host_copy_in`;
+/// A with no list); 0 if it is not twinned.
+fn twin_copy_of(tex: usize, list: Option<&crate::host::HostList>) -> usize {
+    let this = tex as crate::object::This;
+    if tex == 0 || !crate::resource::twinned(this) {
+        return 0;
+    }
+    let copy = match list {
+        Some(list) => crate::resource::host_copy_in(this, list),
+        None => crate::resource::view_copy(this, None),
+    };
+    copy.map_or(0, |c| std::sync::Arc::as_ptr(&c) as usize)
 }
 
 impl HostHeap {
@@ -7341,6 +7462,7 @@ impl HostHeap {
             if slot.as_ref().map(Interface::as_raw) == resource.as_ref().map(Interface::as_raw) {
                 return;
             }
+            self.twinned_is(index, resource.as_ref());
             std::mem::replace(&mut *slot, resource)
         };
         // A running submission may still read the old resource through
@@ -7368,6 +7490,7 @@ impl HostHeap {
             if slot.as_ref().map(Interface::as_raw) == resource.map(Interface::as_raw) {
                 return;
             }
+            self.twinned_is(index, resource);
             std::mem::replace(&mut *slot, resource.cloned())
         };
         // A running submission may still read the old resource through
@@ -7385,6 +7508,185 @@ impl HostHeap {
     /// What slot `index` views.
     fn kept_in(&self, index: u32) -> Option<ID3D12Resource> {
         self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Tests: slot `index` now views `resource` ([`HostHeap::keep`]).
+    #[cfg(test)]
+    pub(crate) fn keep_for_test(&self, index: u32, resource: Option<ID3D12Resource>) {
+        self.keep(index, resource);
+    }
+
+    /// Tests: what slot `index` views.
+    #[cfg(test)]
+    pub(crate) fn kept_for_test(&self, index: u32) -> Option<ID3D12Resource> {
+        self.kept_in(index)
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: title slot `index` is set to view `resource`
+    /// (under its lock, [`HostHeap::keep`]): its `twinned` bit says whether
+    /// that is copy A of a registered pair. Nothing without the switch.
+    fn twinned_is(&self, index: u32, resource: Option<&ID3D12Resource>) {
+        if !crate::twins::copies() || index >= self.count || self.sampler {
+            return;
+        }
+        let raw = resource.map_or(0, |r| windows::core::Interface::as_raw(r) as usize);
+        if crate::twins::twinned_raw(raw) {
+            // A table bound in place over it by a list of parity B of the
+            // title's frame now reads it when that list runs: copy A,
+            // whichever copy the list chose (`crate::twins::slot_turned`
+            // decides what that frame uses). A bind of an earlier frame's list
+            // is not: the title rewrites a slot such a list reads only once
+            // it has run, and lists translated after this see the slot.
+            let now = crate::queue::presented() + 1;
+            let seen = self.inplace_frame.load(Ordering::Acquire);
+            let bound = (now..=now + 1).contains(&seen) && self.inplace[(now % 3) as usize].contains(index);
+            if self.twinned.put(index) && bound {
+                crate::twins::slot_turned(raw, now);
+            }
+        } else {
+            self.twinned.remove(index);
+        }
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: a table spanning the `n` title slots from
+    /// `first` is bound in place by a list of parity B of the title's frame
+    /// `frame` (`crate::draw::State::tables`: none of them showed a twinned
+    /// copy A then). Should one of them be set to show one in that frame,
+    /// [`HostHeap::twinned_is`] tells `crate::twins::slot_turned`.
+    pub(crate) fn bound_in_place(&self, first: u32, n: u32, frame: u64) {
+        if self.sampler || self.twinned.0.is_empty() || first >= self.count {
+            return;
+        }
+        let set = &self.inplace[(frame % 3) as usize];
+        if self.inplace_frame.fetch_max(frame, Ordering::AcqRel) < frame {
+            // (The set of the frame after it, of the frame before the last:
+            // its lists are no longer of the title's frame.)
+            for word in &self.inplace[((frame + 1) % 3) as usize].0 {
+                word.store(0, Ordering::Relaxed);
+            }
+        } else if self.inplace_frame.load(Ordering::Relaxed) > frame + 1 {
+            // (A list translated late, of a frame whose set is gone.)
+            return;
+        }
+        let end = first.saturating_add(n).min(self.count);
+        let mut at = first;
+        while at < end {
+            let word = (at / 64) as usize;
+            let to = ((word as u32 + 1) * 64).min(end);
+            let width = to - at;
+            let mask = if width == 64 { u64::MAX } else { ((1u64 << width) - 1) << (at % 64) };
+            if let Some(bits) = set.0.get(word)
+                && bits.load(Ordering::Relaxed) & mask != mask
+            {
+                bits.fetch_or(mask, Ordering::AcqRel);
+            }
+            at = to;
+        }
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: a table spanning the `n` title slots from
+    /// `first` is bound in place by a list of parity B of the title's frame
+    /// `frame` although one of them shows a twinned copy A: what that frame
+    /// uses of those textures is `crate::twins::slot_turned`'s to say.
+    pub(crate) fn refuse_twinned_span(&self, first: u32, n: u32, frame: u64) {
+        let end = first.saturating_add(n).min(self.count);
+        for index in first..end {
+            if self.twinned_now(index)
+                && let Some(r) = self.kept_in(index)
+            {
+                crate::twins::slot_turned(windows::core::Interface::as_raw(&r) as usize, frame);
+            }
+        }
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: the sum of the write serials of the `n` title
+    /// slots from `first` ([`HostHeap::serial`]): it moves whenever one of
+    /// them is written. `None` without the switch or past the title's slots.
+    pub(crate) fn serials(&self, first: u32, n: u32) -> Option<u64> {
+        let end = first.checked_add(n)?;
+        let span = self.serial.get(first as usize..end as usize)?;
+        Some(span.iter().map(|s| u64::from(s.load(Ordering::Acquire))).sum())
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: whether title slot `index`'s `twinned` bit is
+    /// set and the slot still shows a registered copy A (a bit found stale
+    /// is cleared).
+    fn twinned_now(&self, index: u32) -> bool {
+        if !self.twinned.contains(index) {
+            return false;
+        }
+        let Some(slot) = self.kept.get(index as usize) else { return false };
+        let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = slot.as_ref().map_or(0, |r| windows::core::Interface::as_raw(r) as usize);
+        if crate::twins::twinned_raw(raw) {
+            return true;
+        }
+        self.twinned.remove(index);
+        false
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: whether any of the `n` title slots from
+    /// `first` shows copy A of a pair (a table spanning them is made for the
+    /// list that binds it, `crate::draw::State::tables`). False without the
+    /// switch, and while no pair is registered.
+    pub(crate) fn spans_twinned(&self, first: u32, n: u32) -> bool {
+        if !crate::twins::copies() || self.twinned.0.is_empty() || n == 0 || first >= self.count {
+            return false;
+        }
+        let end = first.saturating_add(n).min(self.count);
+        let mut at = first;
+        while at < end {
+            let word = (at / 64) as usize;
+            let bits = self.twinned.0.get(word).map_or(0, |b| b.load(Ordering::Acquire));
+            let from = at % 64;
+            let to = ((word as u32 + 1) * 64).min(end);
+            let width = to - at;
+            let mask = if width == 64 { u64::MAX } else { ((1u64 << width) - 1) << from };
+            let mut hits = bits & mask;
+            while hits != 0 {
+                let index = word as u32 * 64 + hits.trailing_zeros();
+                hits &= hits - 1;
+                if self.twinned_now(index) {
+                    return true;
+                }
+            }
+            at = to;
+        }
+        false
+    }
+
+    /// `DARNER_FRAME_TWINS=1`: copies A `raws` were just registered
+    /// (`crate::twins::Pair::register`): the title slots showing one already
+    /// get their `twinned` bit (under their locks, after the registration:
+    /// a slot set since noted it itself). Once per batch of pairs made.
+    pub(crate) fn note_twinned(&self, raws: &std::collections::HashSet<usize>) {
+        if self.sampler || self.twinned.0.is_empty() {
+            return;
+        }
+        for (i, slot) in self.kept.iter().enumerate().take(self.count as usize) {
+            let slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = slot.as_ref()
+                && raws.contains(&(windows::core::Interface::as_raw(r) as usize))
+            {
+                self.twinned.put(i as u32);
+            }
+        }
+    }
+
+    /// `DARNER_FRAME_TWINS=1` with `DARNER_SAMPLED_MARKS=1`: the copies A
+    /// (raw) shown by twinned title slots that the marks found read within
+    /// the last `frames` frames (`crate::twins`' pick guard).
+    pub(crate) fn twinned_marked(&self, frames: u64) -> Vec<usize> {
+        let mut out = Vec::new();
+        for index in self.twinned.all(|_| true) {
+            if crate::sampled::sampled_lately(index, frames) == Some(true)
+                && self.twinned_now(index)
+                && let Some(r) = self.kept_in(index)
+            {
+                out.push(windows::core::Interface::as_raw(&r) as usize);
+            }
+        }
+        out
     }
 
     /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes
@@ -7674,6 +7976,9 @@ impl HostHeap {
     fn cpu_unsettled(&self, index: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         // (Every handle to a slot is had here: one may write it.)
         self.null_shown.forget(index);
+        if let Some(serial) = self.serial.get(index as usize) {
+            serial.fetch_add(1, Ordering::AcqRel);
+        }
         D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: self.cpu + index as usize * self.step as usize,
         }
@@ -9312,6 +9617,42 @@ fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
     make_twinned(view, at, None, None)
 }
 
+thread_local! {
+    /// `DARNER_FRAME_TWINS=1`: the host list the descriptors this thread
+    /// makes now are for (an entry of a table made for that list,
+    /// [`HostHeap::make_at_in`], [`HostHeap::make_listed_batched`]): their
+    /// textures are the list's copies (`crate::resource::view_copy`). Null
+    /// otherwise: the mirror heap's slots describe copy A.
+    static VIEW_LIST: std::cell::Cell<*const crate::host::HostList> = const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// While it lives, this thread makes descriptors for the list it was made
+/// with ([`VIEW_LIST`]).
+struct ForList(*const crate::host::HostList);
+
+impl ForList {
+    /// For `list`; for none without `DARNER_FRAME_TWINS=1`.
+    fn of(list: Option<&crate::host::HostList>) -> ForList {
+        let list = list.filter(|_| crate::twins::copies()).map_or(std::ptr::null(), std::ptr::from_ref);
+        ForList(VIEW_LIST.replace(list))
+    }
+}
+
+impl Drop for ForList {
+    fn drop(&mut self) {
+        VIEW_LIST.set(self.0);
+    }
+}
+
+/// The host copy of title resource `resource` the descriptor made now
+/// describes ([`VIEW_LIST`], `crate::resource::view_copy`).
+fn view_copy(resource: crate::object::This) -> Option<std::sync::Arc<crate::resource::HostTexture>> {
+    let list = VIEW_LIST.get();
+    // SAFETY: set by a `ForList` that lives on this thread's stack below
+    // this call, from a list borrowed for its life.
+    crate::resource::view_copy(resource, unsafe { list.as_ref() })
+}
+
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
 /// ([`raw_twins`]; a constant buffer's is the same view again, other views
 /// have none).
@@ -9390,7 +9731,7 @@ fn make_twinned(
                 unsafe { device.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&tlas_srv(host_va)), at) };
                 return Some(Some(kept));
             }
-            if let Some(copy) = crate::resource::host_copy(resource) {
+            if let Some(copy) = view_copy(resource) {
                 let texture = &copy.texture;
                 // The title's views of textures with a stencil plane, as it
                 // describes them (format, dimension, component mapping, a
@@ -9509,7 +9850,8 @@ fn make_twinned(
         }
         View::Unordered(resource, _counter, desc) => {
             let resource = *resource as crate::object::This;
-            let Some(texture) = crate::resource::host_resource(resource) else {
+            let copy = view_copy(resource);
+            let Some(texture) = copy.as_ref().map(|c| &c.texture) else {
                 return match (crate::resource::buffer_bytes(resource), desc) {
                     (Some((data, len)), Some(desc)) => {
                         buffer_uav(data as u64, len, uav_desc(desc), at, twin, bias)
@@ -14794,6 +15136,11 @@ struct ListView {
     listed: Listed,
     shadow_gen: u64,
     buf_copy: Option<CachedBufCopy>,
+    /// `DARNER_FRAME_TWINS=1`: the title texture it views (0: none, or the
+    /// switch off) and, if that was twinned, the copy it was made of
+    /// (`twin_copy_of`; 0 if not twinned then).
+    tex: usize,
+    copy: usize,
 }
 
 /// The descriptors a thread made for one recording of a list, by the record
@@ -14810,6 +15157,9 @@ struct ListViews {
     recording: u64,
     frame: u64,
     shadow_gen: u64,
+    /// `DARNER_FRAME_TWINS=1`: the parity and pairs' generation the views
+    /// were made for (`crate::twins::views_key`; 0 without the switch).
+    twins: u64,
     /// The way the views were made in ([`ListViews::way_now`]).
     way: u8,
     heap: ID3D12DescriptorHeap,
@@ -14848,7 +15198,7 @@ impl ListViews {
             let step = host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
             let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
             LIST_VIEW_SLOTS.with(|range| range.set((start, start + Self::SLOTS as usize * step)));
-            Some(ListViews { recording: 0, frame: u64::MAX, shadow_gen: 0, way, heap, step, start, made: Default::default() })
+            Some(ListViews { recording: 0, frame: u64::MAX, shadow_gen: 0, twins: 0, way, heap, step, start, made: Default::default() })
         }
     }
 
@@ -14856,6 +15206,19 @@ impl ListViews {
         debug_assert!(i < Self::SLOTS && !windows::core::Interface::as_raw(&self.heap).is_null());
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr: self.start + i as usize * self.step }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often this thread's [`ListViews`] were cleared for frame
+    /// twins (another parity or generation).
+    static LIST_VIEWS_TWIN_CLEARS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: [`LIST_VIEWS_TWIN_CLEARS`].
+#[cfg(test)]
+pub(crate) fn list_views_twin_clears() -> u64 {
+    LIST_VIEWS_TWIN_CLEARS.get()
 }
 
 thread_local! {

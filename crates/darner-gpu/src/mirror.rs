@@ -282,7 +282,7 @@ pub(crate) fn light(list: &HostList, lit: This, colour: This, rect: RECT) -> boo
     let (Some(host), Some(pass)) = (host(), pass()) else {
         return false;
     };
-    let (Some(target), Some(source)) = (crate::resource::host_resource(lit), crate::resource::host_resource(colour)) else {
+    let (Some(target), Some(source)) = (crate::resource::host_resource_in(lit, list), crate::resource::host_resource_in(colour, list)) else {
         return false;
     };
     // SAFETY: live resources.
@@ -353,6 +353,8 @@ pub(crate) fn light(list: &HostList, lit: This, colour: This, rect: RECT) -> boo
         }
     }
     list.changed_something();
+    // Its heap, root signature and pipeline in place of the title's.
+    list.bound_by_us();
     let n = LIT.fetch_add(1, Relaxed);
     if n < 3 {
         tracing::info!(

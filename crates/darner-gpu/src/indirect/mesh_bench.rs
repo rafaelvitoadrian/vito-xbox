@@ -193,13 +193,13 @@ fn pipeline(
     }
 }
 
-fn median(v: &mut [f64]) -> f64 {
+pub(super) fn median(v: &mut [f64]) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
 }
 
 /// A committed buffer or texture in `heap`, in `state`.
-fn committed(
+pub(super) fn committed(
     device: &ID3D12Device,
     heap: D3D12_HEAP_TYPE,
     desc: &D3D12_RESOURCE_DESC,
@@ -222,7 +222,7 @@ fn committed(
     out.unwrap()
 }
 
-fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
+pub(super) fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: size,
@@ -626,7 +626,7 @@ fn make_pso(
     unsafe { device.CreatePipelineState(&desc) }.map_err(|e| format!("pipeline: {e}"))
 }
 
-fn dxc(text: &str, entry: &str, target: &str) -> Result<Vec<u8>, String> {
+pub(super) fn dxc(text: &str, entry: &str, target: &str) -> Result<Vec<u8>, String> {
     crate::hlsl::dxc_compile_for("mesh_bench", text, entry, target).map_err(|e| format!("{entry} {target}: {e}"))
 }
 
@@ -1294,16 +1294,16 @@ fn bench_mesh_alu() {
 /// The target's side, attributes, descriptors of the heap and how many of
 /// them a group reads, and the lists of the multi-list case (one more list
 /// clears the depth buffer before each timed run).
-const GAME_SIDE: u32 = 512;
+pub(super) const GAME_SIDE: u32 = 512;
 const GAME_ATTRS: u32 = 9;
 const GAME_HEAP_DESCS: u32 = 32;
 const GAME_HEAP_READS: u32 = 16;
 const GAME_LISTS: usize = 8;
 /// The chain length tried first, the latency (us) it is scaled to, and the
 /// vertex spacing (pixels) of the small and the 3x3-pixel-triangle shapes.
-const GAME_CALIBRATE: u32 = 5500;
-const GAME_TARGET_US: f64 = 59.0;
-const GAME_SPACING: f32 = 0.7;
+pub(super) const GAME_CALIBRATE: u32 = 5500;
+pub(super) const GAME_TARGET_US: f64 = 59.0;
+pub(super) const GAME_SPACING: f32 = 0.7;
 const GAME_SPACING_BIG: f32 = 3.9;
 
 const RS4: &str = "RootConstants(num32BitConstants=4, b0), CBV(b1), SRV(t0)";
@@ -1376,7 +1376,7 @@ PO pse(PI8 i) {
 /// `GAME_HEAP_READS` descriptors of the bound heap in the mesh shader and
 /// uses the heap root signature, `salt` makes the code its own, `out` is
 /// the output count set (the declared arrays stay 128).
-fn source4(heap: bool, salt: u32, out: u32) -> String {
+pub(super) fn source4(heap: bool, salt: u32, out: u32) -> String {
     let (mut members, mut members8, mut writes) = (String::new(), String::new(), String::new());
     let (mut sum9, mut sum8) = (String::new(), String::new());
     for i in 0..GAME_ATTRS {
@@ -1418,7 +1418,7 @@ fn ms_all(salts: &[u32], heap: bool, out: u32, target: &str) -> Result<Vec<Vec<u
 
 /// A mesh pipeline of `rts` RGBA16F targets (and a D32 depth buffer, test
 /// less-or-equal with writes, when `depth`).
-fn make_pso4(
+pub(super) fn make_pso4(
     device: &ID3D12Device2,
     root: &ID3D12RootSignature,
     ms: &[u8],

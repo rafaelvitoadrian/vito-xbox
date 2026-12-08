@@ -410,6 +410,7 @@ mod tests {
             translated: OnceLock::new(),
             masked: false,
             masked_twin: OnceLock::new(),
+            prepass: None,
         })
     }
 

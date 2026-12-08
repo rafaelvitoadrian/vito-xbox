@@ -90,6 +90,23 @@ pub unsafe fn detour(
     hook: usize,
     original: &AtomicUsize,
 ) -> Result<(), DetourError> {
+    // SAFETY: forwarded from `detour`'s safety contract.
+    unsafe { detour_in(&PAGES, target, displaced, rip_relative, hook, original) }
+}
+
+/// [`detour`] over the pool of pages `pages_pool` (a test's own, so that
+/// tests in parallel do not read each other's slot use).
+///
+/// # Safety
+/// As [`detour`].
+unsafe fn detour_in(
+    pages_pool: &Mutex<Vec<(usize, usize)>>,
+    target: usize,
+    displaced: &[u8],
+    rip_relative: &[usize],
+    hook: usize,
+    original: &AtomicUsize,
+) -> Result<(), DetourError> {
     let len = displaced.len();
     if !(5..=MAX_DISPLACED).contains(&len) {
         return Err(DetourError::Length(len));
@@ -101,7 +118,7 @@ pub unsafe fn detour(
     if unsafe { std::slice::from_raw_parts(target as *const u8, len) } != displaced {
         return Err(DetourError::OtherCode(target));
     }
-    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pages = pages_pool.lock().unwrap_or_else(|e| e.into_inner());
     let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
     let index = match pages.iter().position(serves) {
         Some(index) => index,
@@ -137,25 +154,32 @@ pub unsafe fn detour(
     // slots of it may be running now); then the function's first bytes, by
     // contract, made writable for the jump and given their protection back.
     unsafe {
-        let mut old = 0u32;
-        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+        // The target's protection first: where it is refused nothing has
+        // changed, neither the relay slot nor `original`.
+        let mut target_old = 0u32;
+        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut target_old) == 0 {
+            return Err(DetourError::Protect(target));
+        }
+        let mut page_old = 0u32;
+        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut page_old) == 0 {
+            VirtualProtect(target as *const _, len, target_old, &mut target_old);
             return Err(DetourError::Protect(page));
         }
         std::ptr::copy_nonoverlapping(code.as_ptr(), relay as *mut u8, code.len());
-        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut old);
+        VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut page_old);
         FlushInstructionCache(GetCurrentProcess(), relay as *const _, code.len());
+
+        // The relay slot is taken and `original` published only after both
+        // `VirtualProtect` calls succeeded, and before the target is patched.
         pages[index].1 = used + SLOT;
         original.store(copy, Ordering::Release);
 
-        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-            return Err(DetourError::Protect(target));
-        }
         let entry = std::slice::from_raw_parts_mut(target as *mut u8, len);
         // The jump, and traps over what is left of the last instruction.
         entry[0] = 0xE9;
         entry[1..5].copy_from_slice(&jump.to_le_bytes());
         entry[5..].fill(0xCC);
-        VirtualProtect(target as *const _, len, old, &mut old);
+        VirtualProtect(target as *const _, len, target_old, &mut target_old);
         FlushInstructionCache(GetCurrentProcess(), target as *const _, len);
     }
     tracing::trace!(
@@ -556,5 +580,48 @@ mod tests {
         // SAFETY: our page, not running; the stub keeps what the code needs.
         unsafe { call_stub(entry, &body[..5], &[0xB8, 8, 0, 0, 0, 0xC3]) }.unwrap();
         assert_eq!(f(), 8);
+    }
+
+    /// A target whose protection cannot be changed (a read-only view of a
+    /// section) leaves `original` and the pool's slots as they were. Ported
+    /// from larpcity/larp `a727d70` (#2302).
+    #[test]
+    fn a_target_whose_protection_is_refused_leaves_original_and_pages_unchanged() {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEM_RELEASE, MapViewOfFile, PAGE_READWRITE,
+            UnmapViewOfFile, VirtualFree,
+        };
+        extern "system" fn dummy_hook() {}
+
+        let stub = [0x90u8; 5];
+        // SAFETY: a pagefile-backed section, a writable view for the five
+        // bytes, then a read-only one: reading `displaced` works while
+        // `VirtualProtect(.., PAGE_EXECUTE_READWRITE)` fails.
+        unsafe {
+            let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, PAGE as u32, std::ptr::null());
+            assert!(!mapping.is_null());
+            let rw = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PAGE);
+            assert!(!rw.Value.is_null());
+            std::ptr::copy_nonoverlapping(stub.as_ptr(), rw.Value.cast::<u8>(), stub.len());
+            assert_ne!(UnmapViewOfFile(rw), 0);
+            let ro = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, PAGE);
+            assert!(!ro.Value.is_null());
+
+            let target = ro.Value as usize;
+            let original = AtomicUsize::new(0);
+            // A pool of its own: the global one is used by tests in parallel.
+            let local: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+            let refused = detour_in(&local, target, &stub, &[], dummy_hook as *const () as usize, &original);
+            assert!(matches!(refused, Err(DetourError::Protect(at)) if at == target), "{refused:?}");
+            assert_eq!(original.load(Ordering::Acquire), 0);
+            let pool = local.into_inner().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(pool.iter().map(|&(_, used)| used).sum::<usize>(), 0);
+            for (page, _) in pool {
+                assert_ne!(VirtualFree(page as *mut _, 0, MEM_RELEASE), 0);
+            }
+            assert_ne!(UnmapViewOfFile(ro), 0);
+            assert_ne!(CloseHandle(mapping), 0);
+        }
     }
 }

@@ -68,6 +68,9 @@ static GUARDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// card until the display driver resets. With the switch off (the default) every record is
 /// clamped already. Ported from CNF-Larp 2026-12-06e (`indirect.rs`, `guard`).
 pub(crate) fn guard(shaders: &str) {
+    if trusted(shaders) {
+        return;
+    }
     if !GUARDED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         tracing::error!(
             shaders,
@@ -76,6 +79,45 @@ pub(crate) fn guard(shaders: &str) {
              execution's records are clamped from now on (DARNER_INDIRECT_DIRECT no longer applies)"
         );
     }
+}
+
+/// `DARNER_INDIRECT_DIRECT_TRUST=<hash>,...` (a test switch): programs whose
+/// dropped dispatches do not turn [`guard`] on, because what they write is
+/// known to feed no indirect record (e.g. `34992f2b65a789a5`,
+/// CS_TemporalResolve1_Alpha, writes a texture). Logged once a program.
+fn trusted(shaders: &str) -> bool {
+    static TRUST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let trust = TRUST.get_or_init(|| {
+        std::env::var("DARNER_INDIRECT_DIRECT_TRUST")
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default()
+    });
+    let named = shaders.to_ascii_lowercase();
+    let Some(hash) = trust.iter().find(|h| named.contains(h.as_str())) else { return false };
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.contains(hash) {
+        said.push(hash.clone());
+        tracing::warn!(
+            shaders,
+            "indirect execution: a refused program's dropped dispatch is trusted (DARNER_INDIRECT_DIRECT_TRUST): direct executions go on"
+        );
+    }
+    true
+}
+
+/// `DARNER_INDIRECT_DIRECT_CLAMP=<hash>,...` (a test switch): more programs
+/// whose indirect dispatches stay clamped, beside [`OVER`] (found by
+/// breadcrumbs: a direct record of `4fb416369fc50b6e` hung the card).
+fn clamped_too(hash: &str) -> bool {
+    static MORE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    MORE.get_or_init(|| {
+        std::env::var("DARNER_INDIRECT_DIRECT_CLAMP")
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default()
+    })
+    .iter()
+    .any(|h| h == hash)
 }
 
 /// Whether [`guard`] has been called.
@@ -124,7 +166,7 @@ pub(crate) fn runs_direct(mode: u8, kind: u32, hash: Option<&str>, offset: u64, 
         return false;
     }
     match kind {
-        DISPATCH => hash.is_some_and(|h| OVER.binary_search(&h).is_err()),
+        DISPATCH => hash.is_some_and(|h| OVER.binary_search(&h).is_err() && !clamped_too(h)),
         MESH => mode != 3,
         _ => true,
     }

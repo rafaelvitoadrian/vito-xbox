@@ -2346,6 +2346,8 @@ pub(super) mod put_off {
                     jobs = MOVED.wait(jobs).unwrap_or_else(|e| e.into_inner());
                 }
             };
+            // (`DARNER_FRAME_BESIDE=2`: never on a held piece.)
+            super::super::q2::release_for_value(job.after);
             // SAFETY: live fences and our event. (A removed device reads
             // every value as reached.)
             unsafe {
@@ -2362,6 +2364,9 @@ pub(super) mod put_off {
                     }
                 }
             }
+            // `DARNER_ASYNC_QUEUE=1`: what ran on the compute queue up to
+            // there too (the call blocks without an event).
+            super::super::q2::wait_compute(job.after, event.unwrap_or_default());
             let fills = std::panic::AssertUnwindSafe(&job.fills);
             let done = std::panic::catch_unwind(|| {
                 for &(dst, src, len) in fills.iter() {

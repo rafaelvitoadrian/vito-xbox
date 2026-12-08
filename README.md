@@ -857,7 +857,7 @@ For logs and tests:
 
 </details>
 
-<details><summary><b>Lighting and ray tracing</b> (39 settings)</summary>
+<details><summary><b>Lighting and ray tracing</b> (40 settings)</summary>
 
 | Setting | Values | Default | What it does | Performance |
 | --- | --- | --- | --- | --- |
@@ -889,6 +889,7 @@ For logs and tests:
 | `DARNER_BVH_SIZE_ANSWER` | 0 = off | on (not set), with the ray-tracing builder running | *Advanced.* With RAY TRACING on, the size of each compacted ray-tracing structure is written for the game when it asks, so it never reads an old size and copies over neighbouring structures. 0 leaves the builder's own answers. | Not measured. |
 | `DARNER_BVH_SIZE_COPY` | 1 = on | off (not set) | *Advanced.* The game's copies of those ray-tracing structure sizes are done on the card after the builder stored them, instead of taking the bytes game memory held before. | Not measured. |
 | `DARNER_HW_RT_FORM` | auto, folded | auto (not set) | *Advanced.* With DARNER_HW_RT=1: a shader whose ray-tracing loops could not be moved to the RT cores in the form the game's 64-wide waves are usually translated in (two of the game's threads on one card thread) gets the form with two card waves of 32 meeting in their group, when that form moves every loop of it (the two full-resolution shadow-ray shaders). `folded` keeps the usual form. Changing it makes the shaders build again, so expect stutters until they are rebuilt. | Not measured: those two shaders' loops run on the RT cores; the other form meets at group barriers. |
+| `DARNER_HW_RT_LIFT_FIXES` | 0 = off | on (not set) | *Advanced.* With DARNER_HW_RT=1: the corrections of the rays moved to the RT cores. See-through (alpha-tested) things such as foliage, fences and wires are found by the rays that test them (their shadows, and in the reflection and light-probe rays), and opacity a ray decides for itself is kept (distant shadows of see-through things); each ray tests the see-through thing it found with that thing's own material, not another ray's; a ray with no length or a broken direction finds nothing, and shadow rays stop at the first thing found as on the console. 0 moves the rays as before these corrections. Changing it makes the shaders build again, so expect stutters until they are rebuilt. | Not measured: see-through things now cost the rays that find them their test. |
 | `DARNER_HW_RT_REFIT` | 0, 1 (0 = off) | 1 (on, with hardware ray tracing) | *Advanced.* With hardware ray tracing on, moving objects' ray-tracing structures are updated each frame instead of rebuilt from scratch. 0 forces full rebuilds, to test a ray-tracing problem. | Not measured. |
 | `DARNER_HW_RT_REHYDRATE` | 0 = off | on (with hardware ray tracing) | *Advanced, a test.* 0 leaves out the static structures the game gives ready-made (rehydrated), so static geometry is missing from ray-traced reflections and shadows. For the hardware RT hang a few minutes in on RTX 40 cards (four runs ended right after these). | Tells whether the hang comes from them. |
 | `DARNER_HW_RT_BLAS` | 0 = off | on (with hardware ray tracing) | *Advanced, a test.* 0 builds no bottom-level structure on the card (inputs are still checked and sizes still answered), so every instance is masked and ray tracing shows nothing. For the hardware RT device loss on RTX 40 cards (#31). | Tells the bottom-level builds apart from the top-level builds. |
@@ -1355,6 +1356,7 @@ For logs and tests:
 | `DARNER_RELAY` | 0, 1, 2 (0 = off) | 2; 0 on AMD Radeon cards unless you set it | *Advanced.* Sends the game's drawing work to the card from a separate thread and lets work stay in flight. Higher stages are faster. On some PCs they can show broken triangles: lower it if they do. On AMD cards stages 1 and 2 lost the card (device removed) every few minutes for several players, more often with Resizable BAR off; stage 0 played clean, at about half the frame rate. Also in F1: ADVANCED > RELAY (SPEED, TRIANGLES). | 2 has the least CPU time. |
 | `DARNER_RELAY_COPY` | 1 = on | 1 (on) in darner.exe, off otherwise | *Advanced.* The results the card computed are fetched back over the card's separate copy queue instead of waiting behind the drawing work. Keeps the program from standing still while the card finishes a frame. | Faster (less waiting on the CPU side). |
 | `DARNER_ROOT_ARG_RANGE` | 1 = on | off (not set) | *Advanced.* A draw or dispatch writes only the part of its small constant block that changed since the one before (nothing when none did) instead of the whole block. From larpcity. | Less CPU; not measured. |
+| `DARNER_BIND_KEEP` | 1 = on | off (not set) | *Advanced.* A draw keeps the pipeline, root signature and descriptor heaps the list already has after a texture changes state, instead of setting all three again; they are set again only in a new recording or after the layer's own work bound something. `DARNER_BIND_STATS=1` logs a line a second with the calls and how many repeated what was bound. | Less CPU and card front-end work per draw; not measured. |
 | `DARNER_ROOT_SAME` | 1 = on | off (not set) | *Advanced.* A draw that binds the same buffer views as the draw before reuses the earlier lookup instead of looking them up again. | Less CPU; not measured. |
 | `DARNER_ROOT_SRV_DIRECT` | 1 = on | off (not set) | *Advanced.* Goes back to binding some of the game's buffers without a size limit. Off by default because a shader reading past a buffer's end then reached freed memory and the device was removed (crash). | Not measured; risks crashes. |
 | `DARNER_RYZEN_PREP` | 1 = on | off (not set) | *Advanced.* Two opt-in CPU shortcuts when preparing work for the card: large snapshot copies use streaming stores (on CPUs with AVX), and buffer slots are split between threads differently. Meant for AMD Ryzen CPUs. | Not measured here. |
@@ -1402,7 +1404,7 @@ For logs and tests:
 
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
-| `DARNER_ASYNC_QUEUE` | plan | off (not set) | Only plans: logs how much of the game's work could go to a second (compute) queue beside the main one. Nothing runs differently; a real second queue is not built. |
+| `DARNER_ASYNC_QUEUE` | plan, serial, 1, check | off (not set) | `plan` only logs how much of the game's work could go to a second (compute) queue beside the main one. `serial` runs the game's compute lists on a compute queue in the old order (nothing overlaps). `1` lets that queue run beside the main one, the two waiting for each other only where something is shared; `check` also looks for work that may run at once and shares a texture or memory, and logs it. Both need `DARNER_THIN=1`; `DARNER_ASYNC_QUEUE_STAMPS=0` turns off the per-part card timing of `1`. |
 
 </details>
 

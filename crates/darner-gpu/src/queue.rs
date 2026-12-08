@@ -1002,7 +1002,7 @@ fn placement(parameters: *const Plane, index: usize, texture: This) -> crate::co
     }
     // SAFETY: the bytes of a `RetailPlane`, copied.
     let plane = unsafe { bytes.as_ptr().cast::<RetailPlane>().read_unaligned() };
-    let size = crate::resource::host_resource(texture).map(|t| {
+    let size = crate::resource::look_resource(texture).map(|t| {
         // SAFETY: a live host resource.
         let d = unsafe { t.GetDesc() };
         (d.Width, d.Height)
@@ -1125,19 +1125,27 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
         behind::signal(this, fence, value);
+        crate::host::q2::hold::title_signal_kept();
         return S_OK;
     }
     // A queue that waits signals after what it holds.
     #[cfg(windows)]
     if hold(this, || Held::Signal(crate::fence::FenceRef::retain(fence), value)) {
+        crate::host::q2::hold::title_signal_kept();
         return S_OK;
     }
     // Behind the submissions sent to the card and not waited for: the
-    // fence is set when they are settled.
+    // fence is set when they are settled. (`DARNER_FRAME_BESIDE=2`: they
+    // land in flight order, so the value is set after what is held.)
     #[cfg(windows)]
     if crate::host::late_signal(fence, value) {
+        crate::host::q2::hold::title_signal_kept();
         return S_OK;
     }
+    // (`DARNER_FRAME_BESIDE=2`: set at once, it would pass what is held: that
+    // goes first, reason a.)
+    #[cfg(windows)]
+    crate::host::q2::hold::title_queue_call(false);
     let _ = this;
     crate::fence::signal(fence, value)
 }
@@ -1164,6 +1172,11 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     #[cfg(windows)]
     if !this.is_null() {
         let now = crate::fence::completed(fence);
+        // (`DARNER_FRAME_BESIDE=2`: the title's queue waits for a value not
+        // reached; what is held goes.)
+        if now < value {
+            crate::host::q2::hold::title_queue_call(true);
+        }
         // Whether the title uses this at all (the first calls).
         {
             static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -1472,6 +1485,8 @@ extern "system" fn present(
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     #[cfg(windows)]
     {
+        // `DARNER_OVERLAP_CENSUS=1`: a sampled pair that is all in is looked at.
+        crate::overlap::presented(frame);
         crate::streamline::simulation_end(frame as u32);
         crate::texture::ahead::presented();
         crate::stagetimes::frame();
@@ -1540,6 +1555,13 @@ extern "system" fn present(
     }
     #[cfg(windows)]
     let order = plane_order(plane_parameters, planes);
+    // `DARNER_FRAME_TWINS=check`: present planes cannot be twinned.
+    #[cfg(windows)]
+    if crate::twins::on() && !plane_parameters.is_null() {
+        for index in 0..planes.min(2) as usize {
+            crate::twins::plane(plane_resource(plane_parameters, index));
+        }
+    }
     #[cfg(windows)]
     if behind::on() && !this.is_null() {
         const COPY_SOURCE: u32 = 0x800;

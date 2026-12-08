@@ -2568,6 +2568,8 @@ mod tests {
                 masked: false,
                 #[cfg(windows)]
                 masked_twin: OnceLock::new(),
+                #[cfg(windows)]
+                prepass: None,
             })]
         };
         let first = adopt(Pending::new(shaders(), None));
@@ -2960,6 +2962,8 @@ mod tests {
                 masked: false,
                 #[cfg(windows)]
                 masked_twin: OnceLock::new(),
+                #[cfg(windows)]
+                prepass: None,
             })
         };
         let head = Pending::new(vec![shader(HEAD_BLEND_SHAPE_MAP)], None);
@@ -3345,6 +3349,7 @@ mod tests {
                 translated: OnceLock::from(None),
                 masked: false,
                 masked_twin: OnceLock::new(),
+                prepass: None,
             })
         };
         let skip_dead_only = DeadRtPolicy {
@@ -3470,6 +3475,7 @@ mod tests {
                 translated: OnceLock::from(None),
                 masked: false,
                 masked_twin: OnceLock::new(),
+                prepass: None,
             })
         };
         if hashes.len() == 1 {

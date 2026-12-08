@@ -783,6 +783,8 @@ impl HostPipeline {
                             || slot == darner_shader::emit::SLOT_HIT_POOL
                             || (darner_shader::emit::SLOT_HIT_ARRAYS..=darner_shader::emit::SLOT_TLAS_MAX)
                                 .contains(&slot)
+                            // (the mesh pre-pass's records, written by a twin, `DARNER_MESH_PREPASS`)
+                            || slot == darner_shader::emit::SLOT_MESH_PREPASS
                     } else {
                         slot == darner_shader::emit::SLOT_STRIDES
                             || slot == darner_shader::emit::SLOT_TABLE_STRIDES
@@ -793,6 +795,8 @@ impl HostPipeline {
                                 .contains(&slot)
                             // (a table's constant buffer, `DARNER_TABLE_CBV_ROOT`)
                             || table_cbv_register(slot)
+                            // (the mesh pre-pass's records, read by a thin program)
+                            || slot == darner_shader::emit::SLOT_MESH_PREPASS
                     };
                     if kind == D3D12_ROOT_PARAMETER_TYPE_SRV && table_cbv_register(slot) {
                         rooted.push(params.len());
@@ -1016,8 +1020,13 @@ impl HostPipeline {
                         .transpose()
                         .map_err(|error| format!("pixel: {error}"))?;
                     let pixel_dxil = pixel.as_ref().map(|pixel| pixel.dxil.as_slice());
-                    let mesh = linked_shader(&mesh_shader.container, MeshLink::Mesh(pixel_dxil))
-                        .map_err(|error| format!("mesh: {error}"))?;
+                    // (The mesh pre-pass's thin program linked as itself, `DARNER_MESH_PREPASS`.)
+                    let mesh = if mesh_shader.prepass_thin() {
+                        crate::shader_cache::linked_shader_thin(&mesh_shader.container, pixel_dxil)
+                    } else {
+                        linked_shader(&mesh_shader.container, MeshLink::Mesh(pixel_dxil))
+                    }
+                    .map_err(|error| format!("mesh: {error}"))?;
                     Ok((mesh, pixel))
                 };
                 linked = link()
@@ -2259,6 +2268,7 @@ mod tests {
             stores_by_address: false,
             writes: stores,
             picks: Default::default(),
+            heap_picks: Default::default(),
             replaced: false,
         }));
         Arc::new(Shader {
@@ -2270,6 +2280,7 @@ mod tests {
             masked: false,
             masked_twin: std::sync::OnceLock::new(),
             mirror: None,
+            prepass: None,
         })
     }
 

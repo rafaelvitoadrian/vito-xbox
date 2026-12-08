@@ -8593,7 +8593,7 @@ impl<'a> Lower<'a> {
             // console's buffer unit converts it: the host's division is not
             // exact (AMD gave some codes one ulp off), and titles truncate
             // `x * (2^n - 1)` back to the code (a material index in a vertex
-            // colour's alpha). (VIctory da82e444, by cool_fox 9a6c829d6.)
+            // colour's alpha). (commit da82e444 from Marvisak and contributors, by cool_fox 9a6c829d6.)
             let x = match numeric {
                 Numeric::Unorm => {
                     let top = (1u64 << w) - 1;
@@ -8684,7 +8684,7 @@ impl<'a> Lower<'a> {
     /// returns 8-bit codes one ulp high and some 16-bit codes one ulp low),
     /// and titles truncate `x * d` back to the code (a material index in a
     /// vertex colour's alpha), which a quotient one ulp low turns into the
-    /// code below. (VIctory da82e444, by cool_fox 9a6c829d6.)
+    /// code below. (commit da82e444 from Marvisak and contributors, by cool_fox 9a6c829d6.)
     ///
     /// `Q = floor(a * 2^32 / d) = a * K + floor(a * r / d)` with `K =
     /// floor(2^32 / d)` and `r = 2^32 mod d` (no division when `r` is 1:
@@ -8903,7 +8903,7 @@ impl<'a> Lower<'a> {
             .max_by_key(|u| u.table_offset_dwords)
     }
 
-    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (port of DexNom/VIctory PR 62 / Darner amd.rs):
+    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (port of DexNom and contributors PR 62 / Darner amd.rs):
     /// `amdxc64` dereferences a null pointer (`0xC0000005` / `exit -1073741819`) during shader
     /// compilation when a buffer's `getDimensions` size query shares a uniform heap handle with
     /// the buffer's loads. Giving the size query its own non-uniform handle prevents merging.
@@ -13664,7 +13664,7 @@ impl<'a> Lower<'a> {
                 // float store; through a view of an integer format the
                 // program picks from the heap, as the host's table of
                 // strides marks it ([`Self::integer_view`]), it is a 16-bit
-                // integer, zero- or sign-extended (VIctory 4243a96a, by
+                // integer, zero- or sign-extended (commit 4243a96a from Marvisak and contributors, by
                 // cool_fox 9a6c829d6: the face network keeps its tensors in
                 // UINT views). The handle stays a float one, whose bits the
                 // drivers pass.

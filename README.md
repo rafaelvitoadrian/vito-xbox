@@ -212,7 +212,7 @@ Install [Rust](https://rustup.rs), the
 Then:
 
 ```powershell
-git clone -b Merge https://git.gtahub.st/TrustNo1/Darner
+git clone https://github.com/tyr0nsur/Darner.git
 cd Darner
 cargo build --release -p darner
 ```
@@ -495,7 +495,8 @@ save export and import, the logs zip and the crash reports. See [CREDITS.md](CRE
 
 ## Credits
 
-- **CNF**: the base of this build (translation, rendering, lighting, memory).
+- **recklessfish and contributors** — the base of this build (translation, rendering,
+  lighting and memory).
 - **Darner**'s player features, and everyone who sent them as pull requests: they are named in
   [CREDITS.md](CREDITS.md).
 - Third-party work inside the source, each credited in the file that uses it: **FFmpeg**

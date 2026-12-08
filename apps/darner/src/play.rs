@@ -832,11 +832,10 @@ fn check_d3d12(here: &Path) -> Result<()> {
 /// This build's name (`build.rs`: `DARNER_BUILD_NAME`, else the release tag it
 /// was built at with the commits since, `v2026.12.05.01-3`).
 pub(crate) const BUILD: &str = env!("DARNER_BUILD");
-/// Where new builds are posted: the exe is not attached to releases (the
-/// repository host's download quota), only announced there.
-const DOWNLOAD_AT: &str = "https://fluxer.gg/tvbi7U5D";
+/// Where new builds are published.
+const DOWNLOAD_AT: &str = "https://github.com/tyr0nsur/Darner/releases/latest";
 /// The newest release's tag, from the repository host's public API (no file is downloaded).
-const LATEST_RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/TrustNo1/Darner/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/tyr0nsur/Darner/releases/latest";
 
 /// The release tag a build name stands on, and whether it is a test build:
 /// `v2026.12.02.01-3` (three commits after the tag) is `v2026.12.02.01`;

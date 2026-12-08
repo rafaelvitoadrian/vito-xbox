@@ -77,7 +77,7 @@ const REPEAT_EVERY: Duration = Duration::from_millis(60);
 
 /// The box's title, and the foot's link to where this comes from.
 const TITLE: &str = "DARNER SETTINGS";
-const LINK: &str = "GIT.GTAHUB.ST/TRUSTNO1/DARNER";
+const LINK: &str = "GITHUB.COM/TYR0NSUR/DARNER";
 
 /// The pages, in the tabs' order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

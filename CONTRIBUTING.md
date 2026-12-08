@@ -26,7 +26,7 @@ description before they go up.
 3. Otherwise, open one issue per problem, with the logs zip and the console window's text (see
    the top of the [README](README.md)), your GPU, driver, Windows version and build.
 
-Ask questions in [Issues](https://git.gtahub.st/TrustNo1/Darner/issues).
+For published builds and known issues, see the [release notes](https://github.com/tyr0nsur/Darner/releases/latest).
 
 ## Sending a pull request
 

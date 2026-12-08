@@ -1,21 +1,30 @@
 # Credits
 
-## CNF
+## recklessfish and contributors
 
-This build of Darner is built on **CNF**: its loader, its stand-ins for the console's system,
-its shader translation and its Direct3D 12 rendering, lighting and memory code. CNF is licensed
-GPL-3.0-or-later (its sources name the project `larp`; renamed to `darner` here). Thank you to
-CNF's author and contributors.
+Their work on CNF provides the loader, console system services, shader translation and
+Direct3D 12 rendering, lighting and memory code. CNF is licensed GPL-3.0-or-later
+(its sources name the project `larp`; renamed to `darner` here).
 
 ## Darner
 
 The player features ported onto CNF (the F1 menu, the F2 advisor and F3 panel, mouse and
 keyboard, the pads, full screen, aspect ratio and HDR, the preload window, the first-start
 fetches, save export and import, the logs zip, the crash reports) come from Darner. Darner's
-repository was restarted with a single first commit on 2026-12-01; its code is the work of
-everyone below, who wrote the commits of the history before that, and of the projects Darner
-was built from: **VIctory** by Marvisak and its contributors, and the forks of it by fxceless,
-avatarmanz, codec-d, DexNom and Belobug. Thank you.
+repository was restarted with a single first commit on 2026-12-01. Everyone listed below contributed to the earlier history. Darner also builds on the following work:
+
+- **Marvisak and contributors** — the loader, runtime services, Direct3D 12
+  backend and shader recompiler.
+- **fxceless and contributors** — rendering compatibility fixes and integration
+  of community pull requests.
+- **avatarmanz** — submission pipeline, write guards, relay and performance
+  improvements.
+- **codec-d** — the earlier code base from which the current graphics work
+  developed.
+- **DexNom** — native 1440p output, the Series X FidelityFX path and ray
+  tracing fixes.
+- **Belobug** — lighting estimates, renderer and heap work, texture upload
+  ordering and the frame rate switch.
 
 Testing save sharing (F1, EXPORT SAVE and IMPORT SAVE) with their own saves:
 [DueTonight](https://github.com/DueTonight) and [mikan123pro](https://github.com/mikan123pro).

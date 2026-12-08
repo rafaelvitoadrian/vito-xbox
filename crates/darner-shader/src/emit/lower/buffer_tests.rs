@@ -2,13 +2,13 @@
 //! cool_fox 9a6c829d6 (whose `valu_tests` these follow):
 //!
 //! - Normalized buffer codes load as the float nearest their quotient
-//!   (`lower.rs` `norm_quotient`, `exact_norm`; VIctory da82e444). The
+//!   (`lower.rs` `norm_quotient`, `exact_norm`; commit da82e444 from Marvisak and contributors). The
 //!   method itself is checked for every code of every width it takes, on
 //!   the CPU, by a model of the emitted arithmetic (`u32` integers,
 //!   conversions of integers below 2^24 to `f32`).
 //! - d16 data through a typed view of an integer format the program picks
 //!   from the view heap keeps its 16 bits (`lower.rs` `integer_view`,
-//!   `shader.rs` `VIEW_INTEGER`; VIctory 4243a96a).
+//!   `shader.rs` `VIEW_INTEGER`; commit 4243a96a from Marvisak and contributors).
 //!
 //! On Windows, synthetic console programs are translated and run on the
 //! host GPU and on WARP, their results compared bit for bit.
@@ -680,7 +680,7 @@ mod gpu {
     // larp's design: a d16 access through an integer view takes an integer
     // handle (`if typed && !halves`, an integer typed access). Darner keeps
     // the float handle (`0x409`) and passes the bits through it (lower.rs,
-    // the d16 store comment, VIctory 4243a96a). Through this test's real
+    // the d16 store comment, commit 4243a96a from Marvisak and contributors). Through this test's real
     // R16G16B16A16_UINT/SINT views that comes back converted, not bit for
     // bit, on the RTX 5070 and WARP (UINT stored 0xffffffff for
     // 0xbeef1234). Whether Darner's path or the test's views should change

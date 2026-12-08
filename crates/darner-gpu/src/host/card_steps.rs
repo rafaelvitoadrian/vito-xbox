@@ -2394,7 +2394,7 @@ pub(super) struct Slots {
 unsafe impl Send for Slots {}
 
 impl Slots {
-    /// By the sender ([`crate::host::off_line`], from Biskwit/VIctory-reloaded
+    /// By the sender ([`crate::host::off_line`], from Biskwit and contributors
     /// 821867c), on the threads of the heaps' records, which it has just
     /// waited for, not on those the line's thread puts title bytes under
     /// flights' writes with: those were 1.4 ms a frame longer beside the

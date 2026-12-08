@@ -23,8 +23,8 @@
 //! `DARNER_HW_RT_POSITIONS=1` it reads them from the host's pool of
 //! hit-triangle positions where there is a copy ([`pool_vertex`]).
 //!
-//! Ported from Leslie-d-a/VIctory-NVIDIA-HWRT 570a7f7c (hwrt branch 7fdb87fa);
-//! original by dakisback2/VIctory-Nvidia-Linux 85b0b11b (GPL-3.0). Adapted to
+//! Ported from Leslie-d-a and contributors 570a7f7c (hwrt branch 7fdb87fa);
+//! original by dakisback2 and contributors 85b0b11b (GPL-3.0). Adapted to
 //! this tree's lowering; their tests (which read the title's shader cache) are
 //! left out, ours are synthetic (`rayquery_tests.rs`).
 

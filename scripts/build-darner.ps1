@@ -152,7 +152,7 @@ $settings = @{
     # Submission and copy machinery
     # Left off: DARNER_RELAY=2, as fast as off on an RTX 5070 Ti (26.9 against 27.4 fps, the first cutscene's diner
     # and the prologue's cell, release, every pipeline warmed) with more frames over 50 ms, and the switch
-    # fxceless/victory-fork #89 found characters' skin missing with on an RTX 5070 Laptop.
+    # fxceless's project #89 found characters' skin missing with on an RTX 5070 Laptop.
     DARNER_THIN = '1'; DARNER_JOIN_PARTS = '8'; DARNER_RELAY_COPY = '1'; DARNER_WIDE_BACK = '1'
     DARNER_CARD_REHASH_RUNS = '1'; DARNER_JOIN_COPIES = '1'; DARNER_CARD_STEPS = '2'
     # Not DARNER_CARD_AWAKE (a compute job kept running between submissions): slower in the game, 17.4 fps against
@@ -174,7 +174,7 @@ $settings = @{
     DARNER_HEAP_SYNC_FIRST = '1'; DARNER_SYNC_IN_PLACE = '1'; DARNER_SPANS_QUICK = '1'; DARNER_SYNC_FINE = '1'
     DARNER_HEAP_SYNC_AT_SUBMIT = '1'
     # A frame's texture passes within a budget from the frame's slack (8-16 ms, `auto`); helpers woken at each submission's
-    # start (foxhound 0.2.0-pre.4, from its PR #13); the layer's threads a frame waits for above normal priority (foxhound
+    # start (readmet3xt-lab's build 0.2.0-pre.4, from its PR #13); the layer's threads a frame waits for above normal priority (foxhound
     # 0.2.0-pre.3). As `darner play`.
     DARNER_TEXSPK_PASS_MS = 'auto'; DARNER_PASSES_HOT = '1'; DARNER_HELPER_PRIORITY = '1'
     # Light without the title's ray tracing: an estimate of indirect light and of reflections

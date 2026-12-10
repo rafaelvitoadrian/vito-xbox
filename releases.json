@@ -121,6 +121,20 @@
           "sha256": "d4b51e53bddc52d00da09a93d079a7566c96d3e761662709b0e6b94a62cde7d1"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.10.04",
+      "name": "Darner v2026.12.10.04",
+      "body": "# Darner v2026.12.10.04\n\n**Starts on more PCs:** darner.exe now carries Microsoft's D3D12 runtime and puts it in a `D3D12` folder beside itself when it is missing. Players on older Windows (for example Windows 11 21H2) could not start .02 or .03 without that folder (\"no D3D12 device\").\n\n**Shorter black screen at load:**\n- The shader preload now keeps its work across updates: a new build only remakes the pipelines whose shaders really changed, so after one full preload, the preload at the next update takes seconds instead of minutes.\n- The first start of the new base now carries over your list of the game's pipelines from old Darner's cache, so the preload window appears and runs instead of being skipped.\n- Let the preload finish once on this version; pressing PLAY NOW early leaves the rest to be built behind the loading screen.\n\n**New:**\n- F1 > Picture > Frame-rate cap: 120, 144, 240 and Unlimited (above 60, Darner paces frames at the cap).\n- F1 > Lighting: rows that do nothing with ray tracing on (Light estimate, Neutral probe light, Reflection estimate, Fog cap, Foliage speck fix, Mirror light) are greyed out while Ray tracing is HARDWARE or SOFTWARE, and open as soon as you set it OFF. Changes still apply at the next start.\n- Mouse and keyboard: Darner's controls ported by Aes (#977): bindings.ini import, vehicles, radial wheel, menu and map mouse, F1 Controls page saving to controls.ini. Mouse and keyboard stays off until you turn it on (F10 > Controls).\n\n**Fixed:**\n- With `DARNER_HOME` (or F1 > Tools) set to another drive, the built-in shaders are now written there instead of C:.\n- The play log from .03 is kept: `%LOCALAPPDATA%\\darner\\logs\\darner-play-*.log`, included in F1 > Tools > ZIP LOGS.\n\nPut `darner.exe` where the old one was and start it. Settings carry over from .02/.03.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: f5902db3d96ac9ce14cef42b3479cdee137569864d8cd218bc8a276d4c00442a\n",
+      "prerelease": false,
+      "published": "2026-12-10T17:37:47Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 40583680,
+          "sha256": "f5902db3d96ac9ce14cef42b3479cdee137569864d8cd218bc8a276d4c00442a"
+        }
+      ]
     }
   ],
   "refs": [
@@ -146,6 +160,7 @@
     "refs/tags/v2026.12.08.01",
     "refs/tags/v2026.12.10.01",
     "refs/tags/v2026.12.10.02",
-    "refs/tags/v2026.12.10.03"
+    "refs/tags/v2026.12.10.03",
+    "refs/tags/v2026.12.10.04"
   ]
 }

@@ -107,6 +107,20 @@
           "sha256": "6a52b3bba547664dc70afbacca55a2f85858c68a576ef57605704a5290d4fc03"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.10.03",
+      "name": "Darner v2026.12.10.03",
+      "body": "# Darner v2026.12.10.03\n\n**The play log is back.** Every run now saves what its console window shows in `%LOCALAPPDATA%\\darner\\logs\\darner-play-<date>-<time>.log` (the ten newest are kept). F1 > Tools > ZIP LOGS and `darner zip-logs` include it, so a report from this version carries the run it is about. v2026.12.10.01 and .02 kept no log of the game run.\n\nPut `darner.exe` where the old one was, next to `game_scarlett_master.exe` in your own game dump's folder, and start it.\n\nEverything else is as in [v2026.12.10.01](https://github.com/tyr0nsur/Darner/releases/latest) and [.02](https://github.com/tyr0nsur/Darner/releases/latest): a new base, **your settings start fresh**, and the shader cache is rebuilt.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: d4b51e53bddc52d00da09a93d079a7566c96d3e761662709b0e6b94a62cde7d1\n",
+      "prerelease": false,
+      "published": "2026-12-10T16:25:42Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 35544576,
+          "sha256": "d4b51e53bddc52d00da09a93d079a7566c96d3e761662709b0e6b94a62cde7d1"
+        }
+      ]
     }
   ],
   "refs": [
@@ -131,6 +145,7 @@
     "refs/tags/v2026.12.04.01",
     "refs/tags/v2026.12.08.01",
     "refs/tags/v2026.12.10.01",
-    "refs/tags/v2026.12.10.02"
+    "refs/tags/v2026.12.10.02",
+    "refs/tags/v2026.12.10.03"
   ]
 }

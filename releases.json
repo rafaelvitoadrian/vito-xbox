@@ -79,16 +79,30 @@
           "sha256": "8af09ac299e4fe8caacf60412d71be3bdf0c466f5cd5feb7322bdd54771e25c3"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.10.01",
+      "name": "Darner v2026.12.10.01",
+      "body": "# Darner v2026.12.10.01\n\nPut `darner.exe` where the old one was, next to `game_scarlett_master.exe` in your own game dump's folder, and start it. Your saves stay as they are.\n\n**Feedback and known issues: discussion #976**\n\n**This is a new base.** Darner now runs on a rebuilt core, and Darner's own features were carried over onto it. Expect it to behave differently from v2026.12.08.01, and please report what is worse with your log.\n\n- **Your settings start fresh.** The old `darner-settings.txt` is not read. Open F1 and set things up again (your old file stays where it was).\n- **The shader cache is rebuilt.** Expect stutter at first, or let the shader preload run when it offers to (it has **Play now** and **Quit** buttons).\n- **NVIDIA's and AMD's files:** on the first start without them, Darner asks [Y/n] whether to download DLSS and frame generation from NVIDIA's GitHub, or AMD's FSR files. Nothing is downloaded without a yes. `darner get-dlss` and `darner get-fsr` fetch them later.\n\n## New\n\n- **Native 2560x1440.** With the upscaler OFF, on the Series X profile at a 2560x1440 output, the game draws the full 1440 lines instead of its own 2/3 scale, so distant things are sharp. `DARNER_NATIVE_1440P=0` turns it off.\n- **F1 with the mouse:** a pointer, rows light up on hover, the wheel scrolls the page, and the list no longer jumps when you click.\n- **Shader preload window** with Play now / Quit.\n- **The game's own icon** in the taskbar.\n- **Low-memory warning:** a notice at the top of the screen when Windows is almost out of memory (commit). Before, this looked like a random crash. `DARNER_LOW_COMMIT_MB` sets the threshold (2048 MB; 0 off).\n- **The picture no longer freezes when DLSS refuses a size:** a plain stretch keeps it moving. `DARNER_UPSCALE_FALLBACK=0` turns it off.\n- **Update check:** at start, Darner asks for the newest release's name in the background and tells you if a newer one is out. Nothing is downloaded. `DARNER_UPDATE_CHECK=0` turns it off.\n- **Compile memory guard:** shader compiles wait when memory runs low instead of running the PC out of it.\n- **Shader preload fixes:** the first real preload runs after a new or cleared cache (by andrewpozdnakov7-jpg, with thanks to iBooM72 and MasterWolf), and a preload warms the same cache the game reads (by andrewpozdnakov7-jpg).\n- **Faster DirectStorage decoding** with libdeflate (by Jesper-A), **thread priorities** for the game and Darner's frame threads (by Jesper-A), and a **shared preload mark** option for rebuilt exes (`DARNER_WARM_SHARED=1`, by Jesper-A).\n- **Bench route** writes in place, so the bench measures the game and not itself (by davetheshrew).\n- DualSense adaptive triggers, haptics and lightbar, CAS sharpening, depth of field off, the non-ray-tracing mode, the stats panel, the Controls and Tools tabs and the small-card memory guard all carried over.\n\n## Known issues\n\n- **Frame generation** needs NVIDIA's current frame generation files: with only the driver's older copy it turns itself off after a few failed frames. Say yes to the download at start (or run `darner get-dlss`).\n- **Settings are not carried over** from earlier versions (see above).\n- Not every Darner switch exists on the new base yet; the full list of what moved over is in `CARRY.md`.\n\nLogs: run `darner zip-logs` (or F1 > Tools > ZIP LOGS) and attach the zip to your report.\n\nsha256 of darner.exe: 8034e01d5d16e2641e86eef4737185c650ce79ec8999bab805db58b555afccc3\n",
+      "prerelease": false,
+      "published": "2026-12-10T15:28:31Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 21142528,
+          "sha256": "8034e01d5d16e2641e86eef4737185c650ce79ec8999bab805db58b555afccc3"
+        }
+      ]
     }
   ],
   "refs": [
     "refs/heads/Test",
-    "refs/heads/base-next",
     "refs/heads/bench-kit",
     "refs/heads/main",
     "refs/heads/no-title-tests",
     "refs/heads/one-click-tester",
     "refs/heads/post-merge",
+    "refs/heads/pre-rebase",
     "refs/heads/rebar",
     "refs/heads/task-c1",
     "refs/heads/xstore-durable-stub",
@@ -101,6 +115,7 @@
     "refs/tags/v2026.12.03.01",
     "refs/tags/v2026.12.03.02",
     "refs/tags/v2026.12.04.01",
-    "refs/tags/v2026.12.08.01"
+    "refs/tags/v2026.12.08.01",
+    "refs/tags/v2026.12.10.01"
   ]
 }

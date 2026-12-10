@@ -1880,11 +1880,10 @@ fn fetch(to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Where new builds are posted: the exe is not attached to releases (the
-/// repository host's download quota), only announced there.
-const DOWNLOAD_AT: &str = "https://fluxer.gg/tvbi7U5D";
+/// Where new builds are published.
+const DOWNLOAD_AT: &str = "https://github.com/tyr0nsur/Darner/releases/latest";
 /// The newest release's tag, from the repository host's public API (no file is downloaded).
-const LATEST_RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/TrustNo1/Darner/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/tyr0nsur/Darner/releases/latest";
 
 /// The release tag a build name stands on: `v2026.12.02.01-3` (three commits
 /// after the tag) is `v2026.12.02.01`; a name that is no release tag (a

@@ -8416,7 +8416,7 @@ static LINE: Mutex<Line> = Mutex::new(Line {
 /// flights sent, or published to be sent in order, and the host's queue runs
 /// what it is given in order, so work that waits for it may go behind them
 /// without waiting for the card here. (Upstream's pull request 93, from
-/// lobomfz/VIctory-xmem 9d72949c. Not with a second queue.)
+/// lobomfz and contributors 9d72949c. Not with a second queue.)
 pub(crate) fn late_fence_met(fence: crate::object::This, value: u64) -> bool {
     crate::asked_for!("DARNER_LATE_FENCE") && late_fence_known(fence, value)
 }

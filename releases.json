@@ -171,6 +171,7 @@
     "refs/heads/rebar",
     "refs/heads/subrender-workers-auto",
     "refs/heads/task-c1",
+    "refs/heads/upstream-sync",
     "refs/heads/xstore-durable-stub",
     "refs/tags/v2026.12.01.01-test",
     "refs/tags/v2026.12.01.02",

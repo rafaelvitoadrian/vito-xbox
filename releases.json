@@ -154,6 +154,7 @@
   "refs": [
     "refs/heads/Test",
     "refs/heads/bench-kit",
+    "refs/heads/clzero-at-load",
     "refs/heads/main",
     "refs/heads/no-title-tests",
     "refs/heads/one-click-tester",
@@ -168,6 +169,7 @@
     "refs/heads/post-merge",
     "refs/heads/pre-rebase",
     "refs/heads/rebar",
+    "refs/heads/subrender-workers-auto",
     "refs/heads/task-c1",
     "refs/heads/xstore-durable-stub",
     "refs/tags/v2026.12.01.01-test",

@@ -1480,6 +1480,10 @@ const HOOKS: &[Hooks] = &[Hooks {
             P { rva: 0x7F_1B44, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xF3, 0x10, 0x10] },
             P { rva: 0x269_DCB2, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xE5, 0x10, 0x30] },
             P { rva: 0x508_4782, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xC0, 0x08, 0x18] },
+            // Two more a staff run on an Intel CPU logged "not in the table":
+            // insertq xmm1, xmm1, 8, 24 / xmm1, xmm1, 8, 16.
+            P { rva: 0x455_BAC7, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xC9, 0x08, 0x10] },
+            P { rva: 0x55B_1811, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xC9, 0x08, 0x18] },
             // The five `clzero` loops of one function (`clzero; add rax, 40h; cmp rax, <end>; jb`).
             P { rva: 0x4E8_AA70, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xD0, 0x72, 0xF4] },
             P { rva: 0x4E8_AA90, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xD0, 0x72, 0xF4] },
@@ -2356,7 +2360,13 @@ mod tests {
             }
         }
         let b = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93").expect("the build's entry");
-        assert_eq!(b.console_places.len(), 14);
+        assert_eq!(b.console_places.len(), 16);
+        // The two logged by a staff run, with the bytes the build has there.
+        for (rva, bytes) in [(0x455_BAC7, [0xF2, 0x0F, 0x78, 0xC9, 0x08, 0x10]), (0x55B_1811, [0xF2, 0x0F, 0x78, 0xC9, 0x08, 0x18])] {
+            let p = b.console_places.iter().find(|p| p.rva == rva).expect("in the table");
+            assert_eq!(p.kind, ConsoleKind::Insertq);
+            assert_eq!(p.bytes, &bytes[..]);
+        }
     }
 
     #[test]

@@ -163,6 +163,20 @@
           "sha256": "869015e0a41dc0620cf367fecc87f4af09084678c64d1b5268878af2e34a658a"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.11.02",
+      "name": "Darner v2026.12.11.02",
+      "body": "# Darner v2026.12.11.02\n\n**Fixed**\n- AMD RX 6000 cards: a ray-tracing pass that ended the game with a removed device a second or two after it first ran is no longer run on AMD (`DARNER_KEEP_UNBUILT_WALKS=1` runs it again).\n- 6 and 8 GB cards: the game no longer ends with `0x80000003` at `darner-image+0x2279daa` when frames stall while memory is short.\n- 6 GB cards: cars, animations, the map and the save screens load again. The automatic streaming budget was too small (about 1.5 GB on a 6 GB card); it is now about 2.6 GB there, and 8 GB cards get the game's own size.\n- Changing DLSS, FSR, frame generation, Reflex or the sharpener in F1 no longer makes the next start build every pipeline again.\n- A rebind in F1's Controls tab replaces one key and keeps the control's other keys (cover on Q and the middle mouse button stays both).\n- RESET ALL keeps your frame-rate cap and sets the upscaler off at native size, instead of the 30 fps cap and a smaller picture.\n- Every game run writes a play log, also when the game is started with options; if no log can be made, the console says why. The log goes beside darner.exe when the usual folder cannot be used.\n\n**Controller**\n- PlayStation pads: **Create + touchpad click** switches between first-person and third-person view (same as F7).\n- PlayStation pads: **Create + Options** opens and closes the F1 settings menu.\n- Create (Share on DualShock 4) no longer acts as Select; the touchpad click is Select. `DARNER_PS_CREATE_SELECT=1` brings back the old behaviour.\n- Custom controller hotkeys with `DARNER_PAD_HOTKEYS` (for example `first_person=view+rs` on Xbox pads). Xbox View is unchanged.\n\n**Known issue**\n- With \"Dark screen edges\" turned off, square blocks can show around treetops against the sky. Turn \"Dark screen edges\" on in F1 for a clean picture.\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: a4c412888760d0855c73a72faed0ab6830afd368de0d8b3e838c2e92694b2803\n",
+      "prerelease": false,
+      "published": "2026-12-11T20:17:48Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 40551424,
+          "sha256": "a4c412888760d0855c73a72faed0ab6830afd368de0d8b3e838c2e92694b2803"
+        }
+      ]
     }
   ],
   "refs": [
@@ -205,6 +219,7 @@
     "refs/tags/v2026.12.10.03",
     "refs/tags/v2026.12.10.04",
     "refs/tags/v2026.12.10.05",
-    "refs/tags/v2026.12.11.01"
+    "refs/tags/v2026.12.11.01",
+    "refs/tags/v2026.12.11.02"
   ]
 }

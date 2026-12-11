@@ -40,6 +40,7 @@ pub mod rig;
 pub mod runtime;
 pub mod save_share;
 pub mod mapmouse;
+pub mod memcheck;
 pub mod settings;
 pub mod spatial_fallback;
 pub mod vehicle;

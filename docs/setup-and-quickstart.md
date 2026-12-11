@@ -74,7 +74,7 @@ Since **v1.1.8 (#852)**, `darner.exe` automatically prefers high-performance har
 | **16–32 GB** (RTX 4080/4090/5070 Ti/5080/5090, RX 7900/9070 XT) | `series-x.cmd` | `stream_budget = default` | DLSS/FSR Quality, Frame Gen 2x–4x, Reflex On |
 | **12 GB** (RTX 3060 12GB, 4070, 5070, RX 6700 XT / 9060 XT) | `series-s.cmd` *(or `series-x.cmd` w/ budget)* | `stream_budget = 3000` (if Series X) | DLSS/FSR Quality or Balanced, Frame Gen 2x |
 | **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` (8 GB cards: auto ≈2500 if unset) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
-| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | `stream_budget = 1500` | DLSS Performance, Texture Detail -2, close browsers/overlays |
+| **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | leave `stream_budget` unset (auto: 2400; below about 2200 the game misses roads and faces and may crash, #3080) | DLSS Performance, Texture Detail -2, close browsers/overlays |
 
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
@@ -91,12 +91,20 @@ your controller, keyboard, and mouse will immediately work!
 
 Right after the counter reaches 100%, the title lands on its idle screen, which can look like a plain grey screen that waits for a **Start** press — that is expected, not a hang. Press **Enter** (keyboard) or **Start**/**A** (controller) to continue to the title menu.
 
+#### Startup timings
+
+From the package folder, run `bin\darner.exe startup-report` to print a shareable timeline. Under Wine/Proton, invoke the same subcommand with your usual Wine runner from the folder containing `logs/play.log`. The command does not start the game. It finds the newest `logs/play.log` in the usual locations and displays the selected path separately on stderr. Use `--log FILE` for an archived log or a custom launcher directory.
+
+Timings start at the first timestamped line, not at process launch. The queue marker records when earlier pipelines finished being queued, not when pipeline work started. Time after menu input is released can include waiting for the player; the report shows any separately recorded pipeline wait during render setup.
+
+The report includes the build, runtime, console profile, hardware model and memory when the log provides them, but does not include launch arguments, the full environment or raw log lines. The first 3D sample is the first periodic frame report after render setup averaging at least 500 draws per frame. It includes FPS and estimated GPU activity when available. It is a heuristic, **not** the first visible frame of the world. Missing milestones are not inferred, and an incomplete log is not reported as a crash.
+
 ---
 
 ## 3. Updating GPU Drivers, Moving the Cache, or Updating `darner.exe`
 
 - **Driver updates (v1.1.7+):** Native Windows pipeline caches are automatically scoped by adapter, driver version, and PIX mode (`cache\pipelines\blobs-windows-v1-<adapter>-<driver>-plain`, PR #376), so driver updates safely create a fresh folder without colliding with old blobs. You can delete older driver folders (or the legacy `cache\pipelines\blobs\` folder) to reclaim ~6 GB of disk space.
-- **Move pipeline cache to another drive (#512):** Set `DARNER_PIPELINE_CACHE_DIR=D:\darner-pipelines` or add `pipeline_cache_dir = D:\darner-pipelines` in `data\7952987A\settings.ini`.
+- **Move pipeline cache to another drive (#512):** Set `DARNER_PIPELINE_CACHE_DIR=D:\darner-pipelines` or add `pipeline_cache_dir = D:\darner-pipelines` in `data\7952987A\settings.ini`. A folder whose name has a `;` or `#` goes in double quotes (`pipeline_cache_dir = "D:\My #1 games\pipelines"`); unquoted, a `;` or `#` starts a comment.
 - **Faster first compilation on Windows:** Optionally run `2b-Optional-Defender-Exclusion-RunAsAdmin.bat` (included in Windows zips) to exclude `cache\pipelines` from real-time antivirus scans.
 - **Deleting `Darner\cache` never touches your saves** — saves always live in `Darner\data\`.
 

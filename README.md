@@ -24,6 +24,21 @@ Darner runs an Xbox Series title natively on Windows from files you supply: the 
 - Saves and settings: `%LOCALAPPDATA%\darner\data` (the same place as earlier Darner builds, so saves carry over).
 - Caches: `%LOCALAPPDATA%\darner\cache-next`. This is not `cache`, because earlier Darner builds keep other formats there.
 
+### Quick-Reference Controls & Hotkeys
+
+| Key | Action |
+|---|---|
+| `F10` | Open in-game Settings, Language & live Controls editor |
+| `F7` | Toggle First-Person camera view |
+| `Backspace` | Open MFG Unlocker multiplier menu (when `DARNER_MFG_UNLOCKER=1`) |
+
+### Common Issues & Quick Fixes
+
+- **Game fails to launch (`MSVCP140.dll` / `VCRUNTIME140.dll` missing):** Install the [Visual C++ 2015–2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Black 3D screen on NVIDIA (`series-s`):** Ensure the `dlss\` folder is present next to `darner.exe` (or set `DARNER_UPSCALER=dlss` with `DARNER_DLSS_PATH`).
+- **Slow cold shader compilation / stutter:** Add a Windows Defender exclusion for your pipeline cache directory (`DARNER_PIPELINE_CACHE_DIR`), or use the optional Defender cache exclusion `.bat` included in the release.
+
+
 ## Building from Source
 
 Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).

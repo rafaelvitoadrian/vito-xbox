@@ -232,6 +232,7 @@ pub(crate) extern "system" fn wait(
         // The title's frame as it begins one: the origin event's new token.
         darner_tracy::frame_mark_named!("title frame (origin event)");
         crate::host::tick();
+        crate::cardmem::pressure_tick(frame);
         crate::stall::start();
         // Darner's RAM trim: its sweep and its line (`crate::ramtrim`).
         crate::ramtrim::frame(frame);

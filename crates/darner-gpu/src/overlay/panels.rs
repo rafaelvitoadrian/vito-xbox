@@ -96,7 +96,7 @@ pub fn sides() -> (bool, bool) {
     let mut c = CORNER.load(Ordering::Relaxed);
     if c == u8::MAX {
         // (Darner's `DARNER_HUD_SIDE`, F1 > Display and info, when the panels' own is not set.)
-        c = corner_of(&var("panel_corner").or_else(|| var("hud_side")).unwrap_or_default());
+        c = corner_of(&var("panel_corner").or_else(|| std::env::var("DARNER_HUD_SIDE").ok().filter(|v| !v.trim().is_empty())).unwrap_or_default());
         CORNER.store(c, Ordering::Relaxed);
     }
     (c & 1 != 0, c & 2 != 0)

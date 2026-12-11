@@ -31,7 +31,7 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
-    let title_dir = exe.parent().unwrap_or(Path::new("."));
+    let title_dir = title_dir(exe);
     let title = title_of(exe);
     let settings = title_settings(&cfg, &title);
     let keep = darner_hle::settings::layer_value(&settings, "keep_graphics_pipelines");
@@ -157,36 +157,59 @@ pub fn run(
 
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   DARNER_PROMPTS=auto (default), chosen once at start:
-    //     DARNER_CONTROLS=mnk                      -> keyboard key caps
-    //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     DARNER_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //     no controller at all                   -> keyboard key caps
+    //   DARNER_PROMPTS=auto (default):
+    //     DARNER_CONTROLS=auto: follow the last device used, prompts already on
+    //       screen included (key caps after a key or the mouse; PlayStation
+    //       symbols after a DualSense/DS4; stock Xbox prompts after another
+    //       pad). Until anything is used, as below.
+    //     otherwise, chosen once at start:
+    //       DARNER_CONTROLS=mnk                      -> keyboard key caps
+    //       a DualSense/DS4 pad is connected       -> PlayStation prompts
+    //       DARNER_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
+    //       no controller at all                   -> keyboard key caps
     //   DARNER_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   DARNER_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   DARNER_PROMPTS=xbox: keep stock Xbox prompts
     {
-        let style = match prompts_asked(std::env::var_os("DARNER_PROMPTS").as_deref()) {
+        use darner_game::prompts::Style;
+        let asked = prompts_asked(std::env::var_os("DARNER_PROMPTS").as_deref());
+        let at_start = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
             PromptsAsked::Xbox => None,
             PromptsAsked::Forced(style) => Some(style),
         };
-        if let Some(style) = style {
-            let label = match style {
-                darner_game::prompts::Style::PlayStation => "PlayStation symbols",
-                darner_game::prompts::Style::KeyCaps => "Keyboard key caps",
-            };
-            
-            if style == darner_game::prompts::Style::KeyCaps
+        let live = asked == PromptsAsked::Auto
+            && darner_hle::modules::gameinput::mouse::controls_mode()
+                == darner_hle::modules::gameinput::mouse::ControlsMode::Auto;
+        let plan: Option<(Vec<Style>, darner_game::prompts::hook::Pick, &str)> = if live {
+            Some((
+                vec![Style::KeyCaps, Style::PlayStation],
+                Box::new(move || {
+                    follow_last_input(darner_hle::modules::gameinput::last_input(), at_start)
+                }),
+                "Following the last device used",
+            ))
+        } else {
+            at_start.map(|style| {
+                let label = match style {
+                    Style::PlayStation => "PlayStation symbols",
+                    Style::KeyCaps => "Keyboard key caps",
+                };
+                let pick: darner_game::prompts::hook::Pick = Box::new(move || Some(style));
+                (vec![style], pick, label)
+            })
+        };
+        if let Some((styles, pick, label)) = plan {
+            if styles.contains(&Style::KeyCaps)
                 && darner_hle::modules::gameinput::mouse::mnk_enabled()
             {
                 darner_game::prompts::use_bound_keys(
                     darner_hle::modules::gameinput::mouse::bound_keys(),
                 );
             }
-            
+
             if let Some(b) = build {
-                match unsafe { darner_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                match unsafe { darner_game::prompts::hook::install(&image, b.key_prompts, styles, pick) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
                 }
@@ -358,7 +381,7 @@ pub fn run(
 /// The title beside `exe`, from its manifest (a missing one leaves id 0 and no
 /// storage quota).
 fn title_of(exe: &Path) -> darner_hle::runtime::Title {
-    let title_dir = exe.parent().unwrap_or(Path::new("."));
+    let title_dir = title_dir(exe);
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     darner_hle::runtime::Title::from_manifest(&manifest)
 }
@@ -377,6 +400,26 @@ pub(crate) fn pipelines_for(exe: Option<&Path>) -> Result<std::path::PathBuf> {
     pipelines_dir(&cfg, &settings)
 }
 
+#[cfg(test)]
+#[test]
+fn native_ultrawide_modes_are_explicit_startup_choices() {
+    use darner_game::settings::{SETTINGS, When, size_of};
+
+    let setting = SETTINGS.iter().find(|s| s.env == Some("DARNER_RESOLUTION")).unwrap();
+    assert!(matches!(setting.when, When::Start(_)));
+    for (label, size) in [
+        ("3840x1200", (3840, 1200)),
+        ("3440x1440", (3440, 1440)),
+        ("5120x1440", (5120, 1440)),
+    ] {
+        let choice = setting.choices.iter().find(|c| c.text == label);
+        assert_eq!(choice.map(|c| size_of(c.value)), Some(size), "{label}");
+        assert!(crate::picture::native_profile(size), "{label}");
+    }
+    assert!(!crate::picture::native_profile((3840, 2160)));
+    assert!(!crate::picture::native_profile((2560, 800)));
+    assert!(setting.choices.iter().all(|c| c.text != "2560x800"));
+}
 /// The folder compiled pipelines are kept in: `DARNER_PIPELINE_CACHE_DIR`,
 /// else `pipeline_cache_dir` of the title's settings file (read here, before
 /// the title starts), else the cache's `pipelines`. A folder asked for that
@@ -879,6 +922,26 @@ fn auto_prompt_style() -> Option<darner_game::prompts::Style> {
     style
 }
 
+/// What `DARNER_PROMPTS=auto` shows under `DARNER_CONTROLS=auto` for the last
+/// device used: key caps for the keyboard and mouse, PlayStation symbols for
+/// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
+/// say what it is) PlayStation symbols when a PlayStation pad was there at
+/// start, else the stock Xbox prompts (`None`). `at_start` until anything is
+/// used.
+fn follow_last_input(
+    last: Option<darner_hle::modules::gameinput::LastInput>,
+    at_start: Option<darner_game::prompts::Style>,
+) -> Option<darner_game::prompts::Style> {
+    use darner_game::prompts::Style;
+    use darner_hle::modules::gameinput::LastInput;
+    match last {
+        None => at_start,
+        Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
+        Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
+        Some(LastInput::Pad) => (at_start == Some(Style::PlayStation)).then_some(Style::PlayStation),
+    }
+}
+
 /// [`auto_prompt_style`]'s choice; the pad checks are asked only when needed
 /// (an empty XInput slot is slow to answer).
 fn pick_prompt_style(
@@ -901,7 +964,8 @@ fn pick_prompt_style(
 
 #[cfg(test)]
 mod prompt_style_tests {
-    use super::{PromptsAsked, pick_prompt_style, prompts_asked};
+    use super::{PromptsAsked, follow_last_input, pick_prompt_style, prompts_asked};
+    use darner_hle::modules::gameinput::LastInput;
     use darner_game::prompts::Style;
     use darner_hle::modules::gameinput::mouse::ControlsMode;
     use std::ffi::OsStr;
@@ -946,6 +1010,30 @@ mod prompt_style_tests {
     }
 
     #[test]
+    fn auto_prompts_follow_the_last_device_used() {
+        for at_start in [None, Some(Style::KeyCaps), Some(Style::PlayStation)] {
+            assert_eq!(follow_last_input(None, at_start), at_start, "nothing used yet");
+            assert_eq!(
+                follow_last_input(Some(LastInput::KeyboardMouse), at_start),
+                Some(Style::KeyCaps),
+                "{at_start:?}"
+            );
+            assert_eq!(
+                follow_last_input(Some(LastInput::PlayStationPad), at_start),
+                Some(Style::PlayStation),
+                "{at_start:?}"
+            );
+        }
+        // Started on key caps with no pad, then picked up an Xbox pad.
+        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::KeyCaps)), None);
+        assert_eq!(follow_last_input(Some(LastInput::Pad), None), None);
+        assert_eq!(
+            follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)),
+            Some(Style::PlayStation)
+        );
+    }
+
+    #[test]
     fn no_controller_shows_key_caps() {
         assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || false), Some(Style::KeyCaps));
     }
@@ -978,7 +1066,7 @@ fn rebar_is_off_until_the_player_turns_it_on() {
 
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `darner_hle::settings`): each variable the
-/// environment does not set is set from it, each budget the command line
+/// environment does not set (or sets blank) is set from it, each budget the command line
 /// does not give is taken from it. Run before the advisor, mods and title.
 /// F1 > Controls' rows from Darner (`darner_hle::settings`' start options),
 /// each to its variable for this start unless the environment set it: MOUSE
@@ -1036,7 +1124,7 @@ fn controls_menu_vars(value: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static s
 /// whose options the menu writes; `None` without a data folder.
 pub(crate) fn settings_file(exe: &Path) -> Option<std::path::PathBuf> {
     let cfg = darner_core::Config::load().ok()?;
-    let title_dir = exe.parent().unwrap_or(Path::new("."));
+    let title_dir = title_dir(exe);
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = darner_hle::runtime::Title::from_manifest(&manifest);
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id)).ok()?;
@@ -1193,7 +1281,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
     ];
     for (key, var, to) in vars {
-        if std::env::var_os(var).is_some() {
+        if darner_hle::settings::env_chooses(std::env::var_os(var).as_deref()) {
             continue;
         }
         if let Some(to) = value(key).as_deref().and_then(to) {
@@ -1378,6 +1466,40 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWa
             );
             None
         }
+    }
+}
+
+/// Directory containing `exe`. `Path::parent` returns `Some("")` for a bare
+/// filename like `game.exe`; map that to `"."` so `std::path::absolute` and
+/// `G:` virtual-drive mounting resolve against the current working directory
+/// instead of an empty root path.
+fn title_dir(exe: &Path) -> &Path {
+    exe.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+#[cfg(test)]
+mod title_dir_tests {
+    use super::title_dir;
+    use std::path::Path;
+
+    #[test]
+    fn bare_filename_resolves_to_current_directory() {
+        let dir = title_dir(Path::new("game.exe"));
+        assert_eq!(dir, Path::new("."));
+        assert!(
+            std::path::absolute(dir).is_ok(),
+            "title_dir must be accepted by std::path::absolute for G: mounting"
+        );
+    }
+
+    #[test]
+    fn explicit_directories_are_preserved() {
+        assert_eq!(title_dir(Path::new(r".\game.exe")), Path::new("."));
+        assert_eq!(title_dir(Path::new(r"sub\game.exe")), Path::new("sub"));
+        assert_eq!(title_dir(Path::new(r"D:\titles\game.exe")), Path::new(r"D:\titles"));
+        assert_eq!(title_dir(Path::new(r"D:\game.exe")), Path::new(r"D:\"));
     }
 }
 

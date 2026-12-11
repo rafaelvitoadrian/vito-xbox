@@ -19,20 +19,19 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
   - **`series-s.cmd`** outputs a `1920x1080` picture (upscaled via DLSS or FSR from internal render scale, e.g. 720p at Quality or 540p at Performance).
   - **`series-x.cmd`** defaults to `3840x2160` (4K) output (upscaled via DLSS or FSR from internal render scale, e.g. 1440p at Quality or 1080p at Performance).
   - **Playing Series X below 4K (to reduce VRAM usage):** You can set output resolution to `2560x1440` (`1440p`), `1920x1080` (`1080p`), `1664x936` (`936p`), or `1280x720` (`720p`) via **`F10` → Picture → `Resolution`** (requires restart), `settings.ini` (`resolution = 1440p`), or `$env:DARNER_RESOLUTION = '1440p'`. The retail UI pool (`+0x247AD4A`) is patched automatically so HUD/menus stay scaled properly while render-target/G-buffer VRAM drops substantially. Combine with **`--card-budget <MB>`** / **`--stream-budget <MB>`** or **`Texture Detail`** in `F10` if needed.
+  - **Custom output sizes:** `DARNER_RESOLUTION` accepts only the seven listed output sizes (plus `4k`/`2160p`, `1440p`, `1080p`, `936p`, and `720p` aliases); arbitrary sizes such as `854x480` are ignored. For a smaller internal render, keep a supported output size and lower **`Upscaler Scale`** in `F10`.
   - When you press **`Alt + Enter`** for Borderless Fullscreen, the window stretches cleanly to fill your monitor.
 
 ---
 
 ### 3. How do I go Fullscreen?
-- Press **`Alt + Enter`** at any time in-game to toggle Borderless Fullscreen.
-- Or, in Darner's `darner.exe`, add `$env:DARNER_DISPLAY_MODE = 'borderless'` inside `Darner\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
+Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way every time, add `$env:DARNER_DISPLAY_MODE = 'borderless'` to `Darner\bin\launch.ps1`.
 
 ---
 
 ### 4. I don't see `series-s.cmd`, `series-x.cmd`, or `configure.cmd`!
-Two possibilities:
-1. **Windows hides file extensions by default:** Look for files simply named **`configure`**, **`series-s`**, and **`series-x`** (with gear/command icons) in your `Darner\` folder.
-2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://git.gtahub.st/TrustNo1/Darner/releases/latest) (not "Source code (zip)"). The FULL zip contains the complete `Darner\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\darner.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Darner\` folder.
+- **Windows may be hiding the file extensions.** Look for `configure`, `series-s` and `series-x` in your `Darner\` folder.
+- **You may have the source code instead of the program.** Download the `...-FULL.zip` from [Releases](https://git.gtahub.st/TrustNo1/Darner/releases), not "Source code (zip)". The `...-UPDATE.zip` is only for updating an existing `Darner\` folder. See [which release to download](releases.md).
 
 ---
 
@@ -83,14 +82,28 @@ Two possibilities:
 ---
 
 ### 10. Can I disable lens flares or the vignette effect?
-There is currently no confirmed setting that disables the title's vignette or lens-flare effects. The settings menu exposes an **Untested** option named **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`); its description says it divides the flare resolution by a power of two. This is a resolution control, not an on/off switch, and the project marks it untested, so it is not a verified fix for HDR or frame-generation artifacts. If you experiment with it, change only this value at a time and restore the original value if the image gets worse. For a useful bug report, include the Darner build, GPU/driver, HDR state, frame-generation mode, and a comparison with HDR or frame generation disabled.
+No setting is confirmed to turn either off. The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, `0`–`4`) only lowers the resolution of lens flares, and it is not a verified fix for HDR or frame-generation artifacts.
+
+To report such an artifact, include your Darner build, GPU and driver, HDR state and frame-generation mode, and say whether it goes away with HDR or frame generation off.
 
 ---
 
 ### 11. Why does one key trigger two actions (for example, Space both jumps and confirms)?
-On foot, `controls.ini` bindings are independent, not context-sensitive overrides: if the same physical key is assigned to several actions, every matching Xbox button is sent while that key is held. (In a vehicle some keys change role: the handbrake key sends **A**, and Shift and Ctrl lean.) In the reported configuration, `sprint = SPACE` and `confirm = SPACE` both send **A**, while `jump = SPACE` sends **X**, which is melee in this title, not jump; together, Space sends **A + X**. With the **Modern PC** layout (the default), give actions that should stay separate different keys, for example `sprint = SHIFT`, `confirm = ENTER` and `jump = SPACE` (`jump` is Xbox X), as that layout ships. The **Classic PC** layout binds `sprint = SPACE` on purpose, because under the title's Default pad scheme **A** jumps; on Classic, keep `sprint` on Space and move `confirm` and `jump` off it instead. See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
+On foot, `controls.ini` bindings are independent, not context-sensitive overrides: if the same physical key is assigned to several actions, every matching Xbox button is sent while that key is held. (In a vehicle some keys change role: the handbrake key sends **A**, and Shift and Ctrl lean.) In the reported configuration, `sprint = SPACE` and `confirm = SPACE` both send **A**, while `jump = SPACE` sends **X**, which is melee in this title, not jump; together, Space sends **A + X**. The **Classic PC** layout (the default) binds `sprint = SPACE` on purpose, because under the title's Default pad scheme **A** jumps: keep `sprint` on Space and give `confirm` and `jump` other keys, as Classic ships them (`confirm = ENTER`, `jump = B`). On the **Modern PC** layout, give actions that should stay separate different keys, for example `sprint = SHIFT`, `confirm = ENTER` and `jump = SPACE` (`jump` is Xbox X), as that layout ships. See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
 
 ### 12. Where are the cache and data folders, and can I move them?
 - **Defaults:** a direct `darner.exe` run uses `%LOCALAPPDATA%\darner\cache` for derived data and `%LOCALAPPDATA%\darner\data` for saves and settings; on Linux both default under `$XDG_CACHE_HOME/darner`, else `~/.cache/darner`. The packaged Windows launchers set them to `Darner\cache` and `Darner\data`.
 - **Moving them:** set `DARNER_CACHE_DIR` and `DARNER_DATA_DIR` in the environment that starts `darner.exe`, or launch `darner.exe` directly. The compiled pipeline cache can be moved separately with `DARNER_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `data\<title id>\settings.ini`. `darner.exe config` prints the paths actually in use.
 - **What is safe:** `cache` is derived data and can be recreated; `data` holds saves and must be kept. Both must stay outside the darner source tree, which refuses game-derived output inside it.
+---
+
+### 13. Can I change the title's recording-thread count?
+On builds with a supported recording-thread hook, `DARNER_SUBRENDER_WORKERS` can request 6–8 recording threads. Leave it unset to use the highest supported count, or set it to `5` to keep the title's built-in count. Values outside the supported range are ignored; unsupported title builds stay at five threads.
+
+---
+
+### 14. Why do pipelines still take a long time to load at the menu on repeat launches with NVIDIA on Windows?
+
+Even when `darner` finds its pipeline blobs, NVIDIA's driver can have more work to do. Its separate disk cache holds compiled shaders and evicts older entries when it approaches its size limit. In **NVIDIA Control Panel → Manage 3D settings → Global Settings → Shader Cache Size**, try a larger limit that fits your free disk space, or **Unlimited** if you have room. Keep the caches intact and compare repeat launches with the same build and settings. [NVIDIA's Shader Cache Size reference](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3D/Manage_3D_Settings_%28reference%29.htm)
+
+On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident, selected **Unlimited**, and also moved a legacy driver cache file. The next two menu waits took 1 min 45 s and 1 min 6 s as the cache grew. Those timings include cache warming. [Setup and timings from issue #2512](https://git.gtahub.st/TrustNo1/Darner/issues/2512)

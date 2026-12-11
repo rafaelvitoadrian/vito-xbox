@@ -97,7 +97,7 @@ fn aspect_output(res: (u32, u32), series_s: bool, aspect: Option<&str>) -> (u32,
 /// (`crate::hooks::ultrawide_output`): the wide ones, and the other shapes
 /// at 1440 lines F1's aspect ratio gives.
 pub fn native_profile(res: (u32, u32)) -> bool {
-    matches!(res, (3440, 1440) | (5120, 1440) | (2304, 1440) | (1920, 1440))
+    matches!(res, (3440, 1440) | (3840, 1200) | (5120, 1440) | (2304, 1440) | (1920, 1440))
 }
 
 /// The screen effects that patch the title (`DARNER_NO_AIM_VIGNETTE=1`,

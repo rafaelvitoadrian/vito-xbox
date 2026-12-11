@@ -15,8 +15,14 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| std::env::var_os("DARNER_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| darner_core::config::env_path("DARNER_CAPTURE"))
         .as_ref()
+}
+
+/// Whether frames are captured (`DARNER_CAPTURE` names a folder): without
+/// it the capture key has nothing to do, so input leaves the key alone.
+pub fn on() -> bool {
+    folder().is_some()
 }
 
 /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.

@@ -72,7 +72,7 @@ const ARITHMETIC: u32 = CF | PF | AF | ZF | SF | OF;
 
 /// The instructions handled, by what they do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Op {
+pub(crate) enum Op {
     /// `clzero`; with an address-size prefix the address is EAX.
     Clzero {
         addr32: bool,
@@ -115,7 +115,7 @@ enum Op {
 
 /// Where an `extrq` or `insertq` takes its field's length and index from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub(crate) enum Field {
     /// The two immediates, length first.
     Immediate { len: u8, index: u8 },
     /// The source register: its low quadword for `extrq`, its high one for
@@ -143,18 +143,18 @@ impl Op {
 
 /// What the bytes at an address are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Decoded {
+pub(crate) struct Decoded {
     /// None: nothing of this module's.
-    op: Option<Op>,
+    pub(crate) op: Option<Op>,
     /// The address after the instruction, or after the loop's `jb`.
-    next: u64,
+    pub(crate) next: u64,
     /// The bytes ended before the answer was certain: the instruction at
     /// the address, or the loop that may follow a `clzero`, runs past them.
-    short: bool,
+    pub(crate) short: bool,
 }
 
 /// What the bytes at `ip` are, decoded in 64-bit mode.
-fn classify(bytes: &[u8], ip: u64) -> Decoded {
+pub(crate) fn classify(bytes: &[u8], ip: u64) -> Decoded {
     let mut decoder = Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE);
     let ins = decoder.decode();
     let short = decoder.last_error() == DecoderError::NoMoreBytes;
@@ -313,13 +313,13 @@ fn field_mask(len: u8) -> u64 {
 
 /// `extrq`: the field of `value` at `index`, moved down to bit 0 and
 /// zero-extended. A field that runs past bit 63 gives the bits up to 63.
-fn extrq(value: u64, len: u8, index: u8) -> u64 {
+pub(crate) fn extrq(value: u64, len: u8, index: u8) -> u64 {
     (value >> (index & 63)) & field_mask(len)
 }
 
 /// `insertq`: `dst` with its field at `index` replaced by the low bits of
 /// `src`. The bits of a field that would run past bit 63 are dropped.
-fn insertq(dst: u64, src: u64, len: u8, index: u8) -> u64 {
+pub(crate) fn insertq(dst: u64, src: u64, len: u8, index: u8) -> u64 {
     let mask = field_mask(len);
     let at = index & 63;
     (dst & !(mask << at)) | ((src & mask) << at)
@@ -509,12 +509,20 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
         unsafe { std::ptr::copy_nonoverlapping(rip as *const u8, bytes.as_mut_ptr(), WINDOW) };
         decoded = classify(&bytes, rip);
     }
-    let Some(op) = decoded.op else { return 0 };
+    let Some(op) = decoded.op else {
+        // A place the load-time patch replaced (`console_patch`), faulting all the same: on
+        // through its replacement while it is there; anything else is not ours.
+        // SAFETY: forwarded from the caller.
+        return unsafe { crate::console_patch::resume(ctx) };
+    };
     // SAFETY: forwarded from the caller.
     if !unsafe { apply(ctx, op, decoded.next) } {
         return 0;
     }
     let (name, bit) = op.kind();
+    // Each place of the title's still faulting is logged once, for the build's table.
+    let len = decoded.next.saturating_sub(rip).min(WINDOW as u64) as usize;
+    crate::console_patch::note_place(rip as usize, name, bytes.get(..len).unwrap_or(&[]));
     if LOGGED.fetch_or(bit, Relaxed) & bit == 0 {
         tracing::debug!(
             at = format_args!("{rip:#x}"),

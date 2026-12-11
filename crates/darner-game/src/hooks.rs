@@ -1442,6 +1442,16 @@ pub struct Hooks {
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
+    /// The console-only instructions (AMD's, which fault on an Intel CPU)
+    /// at places confirmed by faults at run time: replaced before any
+    /// thread of the title runs, where this CPU lacks them
+    /// (`darner_loader::replace_known`). Only places seen faulting, never
+    /// ones found by a byte pattern (which can lie inside another
+    /// instruction or in data); a run logs every place still faulting as
+    /// "console instruction not in the table". The wait pair (`monitorx`,
+    /// `mwaitx`) is left to the trap handler.
+    #[cfg(windows)]
+    pub console_places: &'static [darner_loader::ConsolePlace],
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1455,6 +1465,29 @@ const HOOKS: &[Hooks] = &[Hooks {
         default_compare: 0x10_A330,
     }),
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
+    #[cfg(windows)]
+    console_places: {
+        use darner_loader::{ConsoleKind::*, ConsolePlace as P};
+        &[
+            // insertq xmm9, xmm7, 8, 0 / xmm11, xmm12, 16, 16 / xmm0, xmm1, 16, 16.
+            P { rva: 0x27_C8F2, kind: Insertq, bytes: &[0xF2, 0x44, 0x0F, 0x78, 0xCF, 0x08, 0x00] },
+            P { rva: 0x7F_1AC9, kind: Insertq, bytes: &[0xF2, 0x45, 0x0F, 0x78, 0xDC, 0x10, 0x10] },
+            P { rva: 0x2E_7FF1, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xC1, 0x10, 0x10] },
+            // More `insertq`, as the first run with the table logged them ("not in the table").
+            P { rva: 0x27_E9F1, kind: Insertq, bytes: &[0xF2, 0x44, 0x0F, 0x78, 0xC7, 0x18, 0x00] },
+            P { rva: 0x7F_1B29, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xE3, 0x10, 0x10] },
+            P { rva: 0x7F_1B38, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xEB, 0x10, 0x10] },
+            P { rva: 0x7F_1B44, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xF3, 0x10, 0x10] },
+            P { rva: 0x269_DCB2, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xE5, 0x10, 0x30] },
+            P { rva: 0x508_4782, kind: Insertq, bytes: &[0xF2, 0x0F, 0x78, 0xC0, 0x08, 0x18] },
+            // The five `clzero` loops of one function (`clzero; add rax, 40h; cmp rax, <end>; jb`).
+            P { rva: 0x4E8_AA70, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xD0, 0x72, 0xF4] },
+            P { rva: 0x4E8_AA90, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xD0, 0x72, 0xF4] },
+            P { rva: 0x4E8_AAB0, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xC8, 0x72, 0xF4] },
+            P { rva: 0x4E8_AAD0, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x4C, 0x39, 0xC0, 0x72, 0xF4] },
+            P { rva: 0x4E8_AAF0, kind: ClzeroLoop, bytes: &[0x0F, 0x01, 0xFC, 0x48, 0x83, 0xC0, 0x40, 0x48, 0x39, 0xD0, 0x72, 0xF4] },
+        ]
+    },
     pieces: Some(Pieces {
         create: Function {
             rva: 0x006_DC20,
@@ -2296,6 +2329,34 @@ mod tests {
         assert_eq!(r.kill.bytes[0xE], 0x75);
         assert_eq!(r.kill.rva + 0x10 + r.kill.bytes[0xF] as usize, r.kill_release.rva);
         assert!(r.pusher.rip_relative.is_empty() && (5..=19).contains(&r.pusher.entry.len()));
+    }
+
+    /// The console places of each build: inside one aligned 16 bytes (the
+    /// replacement's store), no two overlapping, and each loop ends in its
+    /// `jb` back to its `clzero`.
+    #[cfg(windows)]
+    #[test]
+    fn console_places_are_well_formed() {
+        use darner_loader::ConsoleKind;
+        for h in HOOKS {
+            let mut spans: Vec<(usize, usize)> = h.console_places.iter().map(|p| (p.rva, p.rva + p.bytes.len())).collect();
+            spans.sort_unstable();
+            assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0), "overlapping places");
+            for p in h.console_places {
+                let n = match p.kind {
+                    ConsoleKind::ClzeroLoop => 5,
+                    _ => p.bytes.len(),
+                };
+                assert!((p.rva & 15) + n <= 16, "title+{:#x} crosses its sixteen bytes", p.rva);
+                if p.kind == ConsoleKind::ClzeroLoop {
+                    assert_eq!(p.bytes.len(), 12);
+                    assert_eq!(p.bytes[..3], [0x0F, 0x01, 0xFC]);
+                    assert_eq!(p.bytes[10..], [0x72, 0xF4]);
+                }
+            }
+        }
+        let b = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93").expect("the build's entry");
+        assert_eq!(b.console_places.len(), 14);
     }
 
     #[test]

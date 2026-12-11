@@ -149,6 +149,20 @@
           "sha256": "35da4fd34f69c887f06f90761b33bb1f1f202c4b035e585341f2506259beb26e"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.11.01",
+      "name": "Darner v2026.12.11.01",
+      "body": "# Darner v2026.12.11.01\n\n**Fixed**\n- Square blocks and stair-stepped edges in the sky with \"Dark screen edges\" turned off.\n- The startup offers (DLSS files, F1's settings for this PC) show again; they had stopped appearing since .03.\n- Pressing Enter in the preload window no longer starts the game before the preload is done.\n- F3's panel no longer disappears for a frame.\n\n**Improved**\n- Preload makes about three times as many pipelines a second and uses every processor thread by default.\n- Smoother frame pacing.\n- Frame cap timing: each frame is released right on its tick (it could run 1-2 ms late).\n- Less CPU overhead while waiting on the GPU: no more waking every 1 ms just to check.\n- Preload helper processes finish as soon as their work is written and start up a third as often.\n- Precompile Workers on Auto use every processor thread, at idle priority so other programs are not slowed.\n- In-game shader progress shows at the top of the screen.\n- With frame generation through Streamline, the overlay shows the multiplier instead of OFF.\n- An older `D3D12Core.dll` beside `darner.exe` is moved aside and this build's own is written.\n- `darner nv-profile --mb` also sets the shader heap in the driver profile for darner.exe's full path (against `0x887A0005` device-lost crashes).\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: 869015e0a41dc0620cf367fecc87f4af09084678c64d1b5268878af2e34a658a\n",
+      "prerelease": false,
+      "published": "2026-12-11T18:18:17Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 40659968,
+          "sha256": "869015e0a41dc0620cf367fecc87f4af09084678c64d1b5268878af2e34a658a"
+        }
+      ]
     }
   ],
   "refs": [
@@ -189,6 +203,7 @@
     "refs/tags/v2026.12.10.02",
     "refs/tags/v2026.12.10.03",
     "refs/tags/v2026.12.10.04",
-    "refs/tags/v2026.12.10.05"
+    "refs/tags/v2026.12.10.05",
+    "refs/tags/v2026.12.11.01"
   ]
 }

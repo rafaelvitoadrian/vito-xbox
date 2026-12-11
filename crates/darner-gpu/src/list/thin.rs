@@ -467,6 +467,10 @@ fn start() {
     let (threads, why) = threads();
     for i in 0..threads {
         let worker = move || {
+            // A frame thread: bound to the host's better cores with the title's threads
+            // (`DARNER_CORES`) and raised as the others are (`DARNER_HELPER_PRIORITY`). Unbound,
+            // the host put these anywhere, its slower cores included, a different place each run.
+            crate::host::frame_thread();
             loop {
                 let recording = {
                     let mut ready = held(&READY);

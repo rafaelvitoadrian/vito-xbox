@@ -161,6 +161,9 @@ const BUTTONS_TOP: f32 = 548.0;
 const BUTTON_H: f32 = 36.0;
 const ABOUT_LEFT: f32 = 800.0;
 const FOOT_LINE: f32 = 652.0;
+/// The middle of the foot's text, and the room between two buttons (across and down).
+const FOOT_TEXT: f32 = 674.0;
+const BUTTON_GAP: f32 = 10.0;
 const REPO: &str = "git.gtahub.st/trustno1/darner";
 
 /// The scale and size of the box for a picture `height` lines high: pixels a unit (1 at 1080
@@ -369,11 +372,29 @@ fn cut(c: &mut Canvas, text: &str, face: Face, room: i32) -> String {
     }
 }
 
+/// Where the buttons of the action rows `buttons` (rows of `v`) go, in units at scale `k`,
+/// each as its row, left, top and width: along a line under the list, and on the next line
+/// when the line is full. Measured with `c`'s fonts only (any canvas will do).
+fn place_buttons(c: &mut Canvas, v: &MenuView, buttons: &[usize], face: Face, k: f32) -> Vec<(usize, f32, f32, f32)> {
+    let mut placed = Vec::with_capacity(buttons.len());
+    let (mut x, mut y) = (LIST_LEFT + 8.0, BUTTONS_TOP);
+    for &i in buttons {
+        let MenuRow::Action(text) = &v.rows[i] else {
+            continue;
+        };
+        let bw = c.text_size(text, face).0 as f32 / k + 32.0;
+        if x + bw > BOX_W - LIST_LEFT && x > LIST_LEFT + 8.0 {
+            (x, y) = (LIST_LEFT + 8.0, y + BUTTON_H + BUTTON_GAP);
+        }
+        placed.push((i, x, y, bw));
+        x += bw + BUTTON_GAP;
+    }
+    placed
+}
+
 /// The box's picture for a picture `height` lines high: its size and the canvas.
 fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
     let (k, width, box_h) = layout(height);
-    let mut c = Canvas::new(width, box_h)?;
-    let mut hits = Hits::default();
     let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
         [
             (x0 * k).round().max(0.0) as u32,
@@ -390,7 +411,21 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
             bold,
         )
     };
-    let (w, h) = (BOX_W, BOX_H);
+    // The actions' buttons are placed before the box is made: the box is laid out for two
+    // lines of them, and a third (13 buttons, longer words, a larger text) would run over
+    // the foot's line, so the box grows by each line past the second.
+    let buttons: Vec<usize> = (0..v.rows.len())
+        .filter(|&i| matches!(v.rows[i], MenuRow::Action(_)))
+        .collect();
+    let placed = place_buttons(&mut Canvas::new(width, 1)?, v, &buttons, font(15.0, true), k);
+    let last_line = placed.iter().map(|b| b.2).fold(BUTTONS_TOP, f32::max);
+    let extra = (last_line - BUTTONS_TOP - (BUTTON_H + BUTTON_GAP)).max(0.0);
+    let box_h = box_h + (extra * k).round() as u32;
+    let mut c = Canvas::new(width, box_h)?;
+    let mut hits = Hits::default();
+    let (w, h) = (BOX_W, BOX_H + extra);
+    let foot_line = FOOT_LINE + extra;
+    let foot_text = FOOT_TEXT + extra;
     let hair = p(1.0).max(1.0);
     let pct = ui_scale(height.max(1));
 
@@ -545,9 +580,6 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
     // The list: the rows, without the actions (buttons under it).
     let listed: Vec<usize> = (0..v.rows.len())
         .filter(|&i| !matches!(v.rows[i], MenuRow::Action(_)))
-        .collect();
-    let buttons: Vec<usize> = (0..v.rows.len())
-        .filter(|&i| matches!(v.rows[i], MenuRow::Action(_)))
         .collect();
     let shown = if buttons.is_empty() {
         ROWS
@@ -856,17 +888,12 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
         );
     }
 
-    // The actions, as buttons under the list (a second line if they do not fit in one).
+    // The actions, as buttons under the list, where `place_buttons` put them.
     let face = font(15.0, true);
-    let (mut x, mut y) = (LIST_LEFT + 8.0, BUTTONS_TOP);
-    for &i in &buttons {
+    for &(i, x, y, bw) in &placed {
         let MenuRow::Action(text) = &v.rows[i] else {
             continue;
         };
-        let bw = c.text_size(text, face).0 as f32 / k + 32.0;
-        if x + bw > w - LIST_LEFT && x > LIST_LEFT + 8.0 {
-            (x, y) = (LIST_LEFT + 8.0, y + BUTTON_H + 10.0);
-        }
         let (x0, x1, y0, y1) = (x, x + bw, y, y + BUTTON_H);
         let mid = px(y + BUTTON_H / 2.0);
         if v.picked == i {
@@ -891,7 +918,6 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
             c.text_mid(px(x0 + 16.0), mid, text, face, theme::TEXT, false);
         }
         hits.rows.push((i, rect(x0, y0, x1, y1), None));
-        x = x1 + 10.0;
     }
 
     // Beside the list: what the row picked is and does.
@@ -899,7 +925,7 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
     let left = px(ABOUT_LEFT);
     // The description stops above the buttons.
     let mut floor = if buttons.is_empty() {
-        px(FOOT_LINE - 10.0)
+        px(foot_line - 10.0)
     } else {
         px(BUTTONS_TOP - 8.0)
     };
@@ -1052,29 +1078,29 @@ fn render(v: &MenuView, height: u32) -> Option<(Canvas, Hits)> {
     c.shade(
         (
             p(LIST_LEFT),
-            p(FOOT_LINE),
+            p(foot_line),
             p(w - LIST_LEFT),
-            p(FOOT_LINE) + hair,
+            p(foot_line) + hair,
         ),
         theme::BORDER,
         theme::BORDER,
         1.0,
         1.0,
     );
-    let link_w = c.text_mid(px(w - 36.0), px(674.0), REPO, foot, theme::MUTED, true);
+    let link_w = c.text_mid(px(w - 36.0), px(foot_text), REPO, foot, theme::MUTED, true);
     let build = format!("darner {}", v.build);
     let link_w = link_w
         + px(18.0)
         + c.text_mid(
             px(w - 36.0) - link_w - px(18.0),
-            px(674.0),
+            px(foot_text),
             &build,
             foot,
             theme::LABEL,
             true,
         );
     let note = cut(&mut c, &v.note, foot, px(w - 72.0) - link_w - px(24.0));
-    c.text_mid(px(36.0), px(674.0), &note, foot, theme::AMBER, false);
+    c.text_mid(px(36.0), px(foot_text), &note, foot, theme::AMBER, false);
 
     // The reset question over the middle of the box.
     if let Some(q) = &v.question {
@@ -1158,16 +1184,27 @@ fn ground(r: u8, g: u8, b: u8) -> bool {
 
 /// The menu painted for an output `width` x `height` as the overlay takes a painted picture:
 /// its size and RGBA pixels, the ground `v.see` percent see-through; none if it does not fit.
+/// Where its parts are is kept for clicks ([`hit_at`]).
 pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    paint_scaled(v, (width, height), height)
+    let (picture, hits) = paint_scaled(v, (width, height), height)?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(hits);
+    Some(picture)
 }
 
-/// [`paint`], the box laid out as for a picture `scale` lines high.
+/// Whether the menu can be painted for an output `width` x `height` (`darner-hle`'s
+/// `look::show` asks at 1280x720 before it shows the menu). Unlike [`paint`] it leaves the
+/// parts' places as they are: a click is tested against the box on screen, and a trial
+/// at another size in between made the box's rows and tabs jump under the mouse.
+pub fn fits(v: &MenuView, width: u32, height: u32) -> bool {
+    paint_scaled(v, (width, height), height).is_some()
+}
+
+/// [`paint`], the box laid out as for a picture `scale` lines high, with where its parts are.
 fn paint_scaled(
     v: &MenuView,
     (width, height): (u32, u32),
     scale: u32,
-) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+) -> Option<((u32, u32, Vec<[u8; 4]>), Hits)> {
     let (c, mut hits) = render(v, scale)?;
     if c.width > width.max(1) || c.height > height.max(1) {
         // A picture smaller than the box (a small window): the box at the scale it fits.
@@ -1190,8 +1227,7 @@ fn paint_scaled(
     // Where the overlay puts it: in the middle of the output.
     hits.output = (width, height);
     hits.at = ((width - c.width) / 2, (height - c.height) / 2);
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(hits);
-    Some((c.width, c.height, px))
+    Some(((c.width, c.height, px), hits))
 }
 
 #[cfg(test)]
@@ -1268,6 +1304,32 @@ mod tests {
         }
     }
 
+    /// F1's thirteen buttons need three lines; the box was laid out for two, so the third ran
+    /// over the foot's line (a grey line through its buttons). The box grows by the line.
+    #[test]
+    fn a_third_line_of_buttons_grows_the_box_and_stays_above_the_foot() {
+        let plain = view();
+        let (c, _) = render(&plain, 1080).expect("painted");
+        let k = c.width as f32 / BOX_W;
+        assert_eq!(c.height, (BOX_H * k).round() as u32, "no buttons: the box as laid out");
+
+        let mut v = view();
+        let first = v.rows.len();
+        for name in [
+            "EXPORT SETTINGS", "IMPORT SETTINGS", "PRELOAD SHADERS", "CLEAR SHADER CACHE",
+            "RESET ALL TO PLAY DEFAULTS", "EXPORT SAVE (TO SAVES IN THE GAME FOLDER)",
+            "IMPORT SAVE (PICK FROM SAVES)", "AUTO-DETECT: RUN AGAIN", "ZIP LOGS FOR A BUG REPORT",
+            "CLOSE", "SAVE AND CLOSE GAME", "SAVE AND RESTART NOW", "SAVE FOR NEXT START",
+        ] {
+            v.rows.push(MenuRow::Action(name.into()));
+        }
+        let (c, h) = render(&v, 1080).expect("painted");
+        let lowest = h.rows.iter().filter(|r| r.0 >= first).map(|r| r.1[3]).max().expect("buttons");
+        let foot = c.height as f32 - (BOX_H - FOOT_LINE) * k;
+        assert!(c.height > (BOX_H * k).round() as u32, "the box grew");
+        assert!((lowest as f32) < foot, "the last button ({lowest}) ends above the foot's line ({foot})");
+    }
+
     #[test]
     fn the_box_is_painted_at_the_pictures_scale() {
         let (w, h, px) = paint(&view(), 1920, 1080).expect("painted");
@@ -1308,6 +1370,24 @@ mod tests {
         assert_eq!(list_top(Some((12, true)), Some(0), 30, 10), 12, "the wheel's page");
         assert_eq!(list_top(Some((40, true)), Some(0), 30, 10), 20, "never past the end");
         assert_eq!(list_top(Some((12, false)), None, 30, 10), 12, "a button picked: the list stays");
+    }
+
+    /// `look::show`'s trial at 1280x720 lays the box out larger for its output than the
+    /// box on a 3840x2160 screen, so the same place on screen is another part of it: had the
+    /// trial kept its parts' places ([`paint`] does, [`fits`] does not), a click between it
+    /// and the next painting was tested against the wrong box (rows flickered under a still
+    /// mouse, tabs took no click).
+    #[test]
+    fn the_trial_size_puts_the_parts_elsewhere_so_fits_keeps_no_places() {
+        let v = view();
+        let (_, real) = paint_scaled(&v, (3840, 2160), 2160).expect("painted");
+        let (_, trial) = paint_scaled(&v, (1280, 720), 720).expect("painted");
+        let (tab, r) = real.tabs[real.tabs.len() / 2];
+        // The middle of a tab on screen, as a point of each output.
+        let (x, y) = (real.at.0 + (r[0] + r[2]) / 2, real.at.1 + (r[1] + r[3]) / 2);
+        assert_eq!(real.hit((x, y)), Some(Hit::Tab(tab)));
+        assert_ne!(trial.hit((x / 3, y / 3)), Some(Hit::Tab(tab)));
+        assert!(fits(&v, 1280, 720));
     }
 
     #[test]

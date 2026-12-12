@@ -177,6 +177,20 @@
           "sha256": "a4c412888760d0855c73a72faed0ab6830afd368de0d8b3e838c2e92694b2803"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.12.01",
+      "name": "Darner v2026.12.12.01",
+      "body": "# Darner v2026.12.12.01\n\n**New F1 menu**\n- A **QUICK** tab comes first: the settings that matter most as cards, a list of what you changed this session, a live fps and memory card, and a card for changes that wait for a restart.\n- **Search** every setting with `/`. Rows carry tags (untested, needs a restart). Shadows have their own tab.\n- **Controllers:** F1 shows your pad's own buttons (L1/R1, Cross, Circle… on PlayStation; LB/RB, A, B… on Xbox). On QUICK the arrows move between cards; Cross / A takes a card, left and right change it, Cross / A or Circle / B lets it go. The arrows also move around the buttons at the bottom.\n- The save buttons are on every tab; the other buttons are on QUICK and Tools.\n- Mouse: rows no longer flicker, tab and button clicks land, quick clicks are no longer lost.\n\n**New settings**\n- Crowd density and traffic density (0–150%, live) and draw distance (F1 > Picture).\n- Heat haze on or off (F1 > Screen effects).\n- RCAS as a third sharpener choice.\n- **Player profiles** (F1 > Tools > Profiles): each player has their own saves and game settings; with more than one profile, each start asks who is playing.\n- F1 > Advanced > \"Console add-ons owned\", for players who own the add-ons on their console and bring their save over.\n- DLSS Ray Reconstruction, opt-in with `DARNER_RR=1`.\n\n**Fixed**\n- Blocky ray-traced shadows from local lights.\n- Object detail distance and draw distance no longer drop back after the game's start-up.\n- DLSS lets go of its old setup before making a new one, and settles menu changes.\n- Linux / Proton: pipelines are no longer compiled again at every start.\n- Old shortcuts that start darner with `--preload` start the game again.\n- Zip logs now includes the play logs.\n\n**Changed**\n- AMD RX 6000 cards: ray tracing is off by default (turn it on in F1).\n- With no resolution chosen, the picture follows a monitor smaller than 4K.\n- NVIDIA: at start, darner offers to raise the driver's shader heap to 2048 MiB in one click (asks for administrator).\n- More frame memory for native 4K at Ultra.\n- DualSense haptics also work over Bluetooth.\n\n**Known issue**\n- With \"Dark screen edges\" and \"Screen overlay\" turned off, square blocks can show around treetops against the sky. Turn them back on in F1 for a clean picture.\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: 9e87a4055995178c665882245b51cc4e1c691ecaaccebc61202e18151990abf0\n",
+      "prerelease": false,
+      "published": "2026-12-12T14:21:06Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 41194496,
+          "sha256": "9e87a4055995178c665882245b51cc4e1c691ecaaccebc61202e18151990abf0"
+        }
+      ]
     }
   ],
   "refs": [
@@ -220,6 +234,7 @@
     "refs/tags/v2026.12.10.04",
     "refs/tags/v2026.12.10.05",
     "refs/tags/v2026.12.11.01",
-    "refs/tags/v2026.12.11.02"
+    "refs/tags/v2026.12.11.02",
+    "refs/tags/v2026.12.12.01"
   ]
 }

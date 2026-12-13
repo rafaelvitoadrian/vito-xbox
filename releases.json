@@ -227,6 +227,14 @@
       "prerelease": false,
       "published": "2026-12-13T17:34:42Z",
       "assets": []
+    },
+    {
+      "tag": "v2026.12.13.02",
+      "name": "Darner v2026.12.13.02",
+      "body": "**New**\n- **DLSS 5 on older RTX cards:** DLSS 5 (F1 > DLSS 5, off by default; with DLSS as the upscaler) now also runs on the RTX cards that v2026.12.13.01 answered with \"DLSS 5 unavailable\", such as the RTX 20 and 30 series. `darner.exe` carries a compatibility model for them and writes it to a `dlss5-compat` folder beside itself. It costs frame rate, more so on older cards.\n- **F1 action bar:** the buttons under every F1 tab are now one bar. PROFILE, SETTINGS, SAVE DATA and SHADERS each open a small menu; on the right are ZIP LOGS FOR A BUG REPORT, CLOSE and SAVE FOR NEXT START, whose arrow opens SAVE AND RESTART NOW and SAVE AND CLOSE GAME. Every old button is still there. The button with the focus is a light pill.\n- **Czech interface language** (F1/F10, `--lang cs` or `DARNER_LANGUAGE=cs`).\n- **In-game Store offline:** the Store shows a local catalogue instead of a connection error. Items are unlocked on this PC and stay unlocked; there is no network, sign-in or payment.\n\n**Fixed**\n- **DLSS 5:** when it cannot run, the menu says why (the driver it needs, a missing file, or a card that does not offer it) instead of a raw error code, and a file a first start left in the wrong folder is put where it is looked for.\n- **6 GB cards:** the phone, map and pause menu no longer hang while textures stream, and long play no longer runs into stalls of 200 ms and more when video memory fills. F1 > Memory has 2200 MB and 2500 MB stream budget choices.\n- **Ray tracing off:** glass, clear coat and wet surfaces no longer glow bright white. `DARNER_AMBIENT_SPECULAR_BOUND=0` brings the old behaviour back.\n- **MFG Unlocker with a GPU name override:** the shader preload and the game now use the same pipeline cache, so the game finds what the preload built.\n- **MFG Unlocker:** its DLL is also found in an `mfg` or `mfg-unlocker` folder in the Darner folder (`%LOCALAPPDATA%\\darner` or `DARNER_HOME`).\n\n**For testers**\n- `DARNER_SAFECOPY_AVX2=1` tries an AVX2 copy path (off by default; not measured faster so far).\n\n**Known issues**\n- With the F3 numbers panel open, the slowest frames are about 13% slower. Close it for the best frame rate.\n- With \"Dark screen edges\" and \"Screen overlay\" turned off, square blocks can show around treetops and birds against the sky. Turn both back on in F1 for a clean picture.\n- Changing a game setting that rebuilds the picture (such as Soft shadows) in the middle of a game can end it. Change those in the main menu, or start again after changing them.\n- Settings on F1's Untested page above their default can break shadows. Leave them at default.\n- Frame generation at a base rate under about 40 frames a second ghosts on fast motion; 2x is the cleanest.\n- Ray Reconstruction on/off takes effect at the next start.\n\n**Download:** `darner.exe` is about 320 MB with the DLSS 5 compatibility model and too large for this page. It is in the #releases channel on Fluxer.\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: 1597bf8713fccab3a31e9ed6ea27474acf4e0318e2f5c1f50d8191b222bd0692\n",
+      "prerelease": false,
+      "published": "2026-12-13T22:23:59Z",
+      "assets": []
     }
   ],
   "refs": [
@@ -274,6 +282,7 @@
     "refs/tags/v2026.12.12.01",
     "refs/tags/v2026.12.12.02",
     "refs/tags/v2026.12.12.03",
-    "refs/tags/v2026.12.13.01"
+    "refs/tags/v2026.12.13.01",
+    "refs/tags/v2026.12.13.02"
   ]
 }

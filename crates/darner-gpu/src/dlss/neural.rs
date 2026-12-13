@@ -5,6 +5,141 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
 const ID: i32 = 18;
+
+/// The DLL's own NGX API, loaded directly to bypass the NGX core's hardware gate. Each call
+/// goes through the forwarder, the one caller the DLL answers. It has no parameter maps of
+/// its own: they are the core's.
+struct DirectNr {
+    create: CreateFeature,
+    evaluate: EvaluateFeature,
+    release: ReleaseFeature,
+    forward_create: unsafe extern "C" fn(CreateFeature, *mut c_void, i32, *mut Params, *mut *mut c_void) -> u32,
+    forward_evaluate: unsafe extern "C" fn(EvaluateFeature, *mut c_void, *const c_void, *const Params, *const c_void) -> u32,
+    forward_release: unsafe extern "C" fn(ReleaseFeature, *mut c_void) -> u32,
+}
+
+/// `forward/nvngx.rs`, compiled by `build.rs`.
+const FORWARDER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/darner_nvngx.dll"));
+
+/// The forwarder, written into `folder` and loaded from there.
+fn load_forwarder(folder: &std::path::Path) -> Option<usize> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    let path = folder.join("darner_nvngx.dll");
+    if std::fs::read(&path).ok().as_deref() != Some(FORWARDER) {
+        if let Err(error) = std::fs::write(&path, FORWARDER) {
+            tracing::info!(%error, "DLSS 5 direct: darner_nvngx.dll could not be written");
+            return None;
+        }
+    }
+    let w: Vec<u16> = path.to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated full path, to the bytes checked or written above.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        tracing::info!("DLSS 5 direct: darner_nvngx.dll could not be loaded");
+        return None;
+    }
+    Some(module as usize)
+}
+
+static DIRECT_NR: std::sync::OnceLock<Option<DirectNr>> = std::sync::OnceLock::new();
+
+fn load_direct_nr(device: &ID3D12Device) -> Option<DirectNr> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    // Only the explicitly installed, pinned compatibility model belongs here.
+    // The signed runtime stays under NGX control even after a refusal.
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let folder = std::env::current_exe().ok()?.parent()?.join("dlss5-compat");
+    let path = folder.join(LIBRARY);
+    let mut file = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).ok()?;
+    if file.metadata().ok()?.len() != 276_162_560 {
+        tracing::warn!("DLSS 5: unexpected compatibility runtime size");
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).ok()?;
+    if !manager_runtime(&bytes) {
+        tracing::warn!("DLSS 5: unrecognized compatibility runtime");
+        return None;
+    }
+    drop(bytes);
+    let w: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // Load from its own folder and System32 only, never the current folder.
+    // SAFETY: a NUL-terminated full path.
+    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        tracing::info!("DLSS 5 direct: could not load {LIBRARY} from dlss5-compat");
+        return None;
+    }
+    let forwarder = load_forwarder(&folder)?;
+    macro_rules! sym {
+        ($module:expr, $name:literal) => {{
+            let n = concat!($name, "\0");
+            // SAFETY: a loaded module and a NUL-terminated name; the export is of the
+            // signature its field or call below declares.
+            match unsafe { GetProcAddress($module as _, n.as_ptr().cast()) } {
+                Some(f) => unsafe { std::mem::transmute(f) },
+                None => {
+                    tracing::info!("DLSS 5 direct: no export {}", $name);
+                    return None;
+                }
+            }
+        }};
+    }
+    // The library's init takes the version before the parameters (the core's takes them the
+    // other way round).
+    type DirectInit = unsafe extern "C" fn(u64, *const u16, *mut c_void, u32, *const c_void) -> u32;
+    type ForwardInit = unsafe extern "C" fn(DirectInit, u64, *const u16, *mut c_void, u32, *const c_void) -> u32;
+    let init: DirectInit = sym!(module, "NVSDK_NGX_D3D12_Init_Ext");
+    let forward_init: ForwardInit = sym!(forwarder, "darner_nr_init");
+    let direct = DirectNr {
+        create: sym!(module, "NVSDK_NGX_D3D12_CreateFeature"),
+        evaluate: sym!(module, "NVSDK_NGX_D3D12_EvaluateFeature"),
+        release: sym!(module, "NVSDK_NGX_D3D12_ReleaseFeature"),
+        forward_create: sym!(forwarder, "darner_nr_create"),
+        forward_evaluate: sym!(forwarder, "darner_nr_evaluate"),
+        forward_release: sym!(forwarder, "darner_nr_release"),
+    };
+    let data: Vec<u16> = std::env::temp_dir().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+    let _guard = lock();
+    // SAFETY: device is live; data and the null parameters are valid for the call.
+    let result = unsafe { forward_init(init, 0, data.as_ptr(), device.as_raw(), NGX_VERSION_API, std::ptr::null()) };
+    if !succeeded(result) {
+        tracing::info!("DLSS 5 direct: {LIBRARY} init refused ({})", result_text(result));
+        return None;
+    }
+    tracing::info!("DLSS 5 direct: {LIBRARY} loaded from dlss5-compat");
+    Some(direct)
+}
+
+// Pin the exact local DLSS 5 Manager model. Its digest identifies the
+// selected file but does not authenticate its publisher.
+fn manager_runtime(bytes: &[u8]) -> bool {
+    use windows_sys::Win32::Security::Cryptography::CryptHashCertificate2;
+    const EXPECTED: [u8; 32] = [
+        0xcd, 0xfa, 0x6c, 0x1e, 0xc7, 0x84, 0x86, 0x71, 0x82, 0x16, 0x4c, 0x78, 0x36, 0xf3, 0x24, 0xf0,
+        0x87, 0xb5, 0xc9, 0xf3, 0x74, 0xd0, 0xc9, 0xfe, 0x46, 0xf5, 0x49, 0x99, 0xfe, 0xab, 0xf3, 0xed,
+    ];
+    let mut hash = [0u8; 32];
+    let mut size = hash.len() as u32;
+    let Ok(length) = u32::try_from(bytes.len()) else { return false };
+    let algorithm: Vec<u16> = "SHA256".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the terminated algorithm name and both buffers live through the call.
+    let ok = unsafe {
+        CryptHashCertificate2(algorithm.as_ptr(), 0, std::ptr::null(), bytes.as_ptr(),
+            length, hash.as_mut_ptr(), &mut size)
+    };
+    ok != 0 && size == 32 && hash == EXPECTED
+}
+
+#[test]
+fn reject_unrecognized_neural_model() {
+    assert!(!manager_runtime(b"unknown model"));
+}
+
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -97,6 +232,71 @@ fn dimensions(map: &Map, [w, h]: [u32; 2], preset: u32) {
     map.set_u32(c"DLSSNR.Hint.Render.Preset", preset);
 }
 
+/// The library's file.
+const LIBRARY: &str = "nvngx_dlssnr.dll";
+
+/// The library where NGX looks for it: a start that wrote it to `dlss\` beside the program
+/// while the model folder was not there yet (its fetch finished later in the same start)
+/// has it in a folder NGX does not search. Copied into the model folder once, before the
+/// feature is first made.
+fn library_in_place() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(folder) = super::model_folder().map(std::path::PathBuf::from) else { return };
+        let there = folder.join(LIBRARY);
+        if there.is_file() {
+            return;
+        }
+        let Some(beside) = crate::fetched::beside_exe("dlss").map(|d| d.join(LIBRARY)).filter(|f| f.is_file()) else {
+            tracing::warn!("DLSS 5: {LIBRARY} is not in the DLSS model folder");
+            return;
+        };
+        match std::fs::copy(&beside, &there) {
+            Ok(_) => tracing::info!("DLSS 5: {LIBRARY} copied into the DLSS model folder"),
+            Err(error) => tracing::warn!(%error, "DLSS 5: {LIBRARY} could not be copied into the DLSS model folder"),
+        }
+    });
+}
+
+/// Why the feature could not be made, as NGX's capabilities say it: an older driver than it
+/// needs, the library's file missing where NGX looks, or a card or driver that does not
+/// offer it. `result` is the creation's.
+fn why_not(ngx: &Ngx, result: String) -> String {
+    let _held = lock();
+    let mut caps = std::ptr::null_mut();
+    // SAFETY: NGX writes its capability map to a live out parameter; the map is the core's.
+    let asked = unsafe { (ngx.capability)(&mut caps) };
+    let map = (succeeded(asked) && !caps.is_null()).then_some(Map { params: caps, layout: ngx.layout });
+    let read = |name: &std::ffi::CStr| map.as_ref().and_then(|m| m.get_i32(name));
+    let needs_driver = read(c"DLSSNR.NeedsUpdatedDriver").unwrap_or(0) != 0;
+    let driver = (
+        map.as_ref().and_then(|m| m.get_u32(c"DLSSNR.MinDriverVersionMajor")).unwrap_or(0),
+        map.as_ref().and_then(|m| m.get_u32(c"DLSSNR.MinDriverVersionMinor")).unwrap_or(0),
+    );
+    let available = read(c"DLSSNR.Available");
+    let init = read(c"DLSSNR.FeatureInitResult");
+    if !caps.is_null() {
+        // SAFETY: a map from the capability call, which its caller destroys.
+        unsafe { (ngx.destroy)(caps) };
+    }
+    let file = super::model_folder().is_some_and(|folder| std::path::Path::new(&folder).join(LIBRARY).is_file());
+    tracing::warn!(?available, ?init, needs_driver, ?driver, file, %result, "DLSS 5: the feature could not be made");
+    if needs_driver {
+        return if driver.0 != 0 {
+            format!("it needs NVIDIA driver {}.{:02} or newer", driver.0, driver.1)
+        } else {
+            "it needs a newer NVIDIA driver".to_owned()
+        };
+    }
+    if !file {
+        return format!("{LIBRARY} is not in the DLSS model folder; start the game again, and if it stays, fetch DLSS again in F1");
+    }
+    if available == Some(0) {
+        return "this card or driver does not support it".to_owned();
+    }
+    format!("NGX refused it ({result})")
+}
+
 fn create(
     ngx: &Ngx,
     list: &ID3D12GraphicsCommandList,
@@ -135,6 +335,60 @@ fn create(
     })
 }
 
+/// Like [`create`] but through the direct DLL path, on a parameter map of the core's.
+fn create_direct(ngx: &Ngx, d: &DirectNr, list: &ID3D12GraphicsCommandList, size: [u32; 2], preset: u32) -> Result<Feature, String> {
+    let _guard = lock();
+    let mut params = std::ptr::null_mut();
+    // SAFETY: NGX owns the map and writes it to a live out parameter.
+    let result = unsafe { (ngx.allocate)(&mut params) };
+    if !succeeded(result) || params.is_null() {
+        return Err(format!("parameter map {}", result_text(result)));
+    }
+    dimensions(&Map { params, layout: ngx.layout }, size, preset);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: the library's create, an open list and a live map.
+    let result = unsafe { (d.forward_create)(d.create, list.as_raw(), ID, params, &mut handle) };
+    if !succeeded(result) || handle.is_null() {
+        // SAFETY: no feature retained this map.
+        unsafe { (ngx.destroy)(params) };
+        return Err(format!("direct NGX feature 18 {}", result_text(result)));
+    }
+    CREATED.fetch_add(1, Relaxed);
+    Ok(Feature {
+        params: params as usize,
+        handle: handle as usize,
+        history: History::default(),
+        render: size,
+        output: size,
+        auto_exposure: false,
+        roughness_packed: false,
+    })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "needs an NVIDIA D3D12 adapter, NGX driver and DARNER_DLSS_PATH"]
+fn hardware_create_neural_feature_direct() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    // SAFETY: normal device creation and command recording on a local device.
+    unsafe {
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+        let device = device.unwrap();
+        eprintln!("{}", super::prepare_device(&device).unwrap());
+        let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+        let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).unwrap();
+        let direct = load_direct_nr(&device).expect("the library's init");
+        let result = create_direct(ngx().unwrap(), &direct, &list, [1280, 720], 0);
+        list.Close().unwrap();
+        match result {
+            // Left alive: its release goes through the forwarder, not Feature's drop.
+            Ok(feature) => std::mem::forget(feature),
+            Err(reason) => panic!("{reason}"),
+        }
+    }
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "needs an NVIDIA D3D12 adapter and NGX driver"]
@@ -163,9 +417,34 @@ fn hardware_create_neural_feature() {
 
 /// The pass as made for one picture: the feature and the texture it writes.
 struct Pass {
-    feature: Feature,
+    feature: std::mem::ManuallyDrop<Feature>,
     output: ID3D12Resource,
     key: Key,
+    /// Set when the feature was created through the direct DLL path (not the NGX core).
+    direct: Option<&'static DirectNr>,
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        match self.direct.take() {
+            None => {
+                // SAFETY: Feature has not been dropped; we drop it now through its own Drop.
+                unsafe { std::mem::ManuallyDrop::drop(&mut self.feature) };
+            }
+            Some(d) => {
+                let _held = lock();
+                // Not Feature's drop, which releases through the core a handle of the library's.
+                // SAFETY: the library's handle and the map it was made with, used by nothing
+                // still to run.
+                unsafe {
+                    (d.forward_release)(d.release, self.feature.handle as *mut c_void);
+                    if let Some(ngx) = super::ngx() {
+                        (ngx.destroy)(self.feature.params as *mut Params);
+                    }
+                }
+            }
+        }
+    }
 }
 /// What a pass is made for: the switch's epoch, the picture's size and format, the preset.
 type Key = (u64, [u32; 2], i32, u32);
@@ -363,19 +642,31 @@ pub(crate) fn at_present(
         if let Some(pass) = session.pass.take() {
             crate::host::retire(pass);
         }
-        let feature = match create(ngx, list, size, o.preset) {
-            Ok(f) => f,
-            Err(e) => return fail(&mut session, e),
-        };
+        library_in_place();
+        // Before the feature: a failure after it would have to know who made it.
         let output = match surface(&host.device, size, written_format(desc.Format)) {
             Ok(r) => r,
-            Err(e) => {
-                crate::host::retire(feature);
-                return fail(&mut session, e);
+            Err(e) => return fail(&mut session, e),
+        };
+        // The NGX core first. Where it refuses, the library's own API.
+        let (feature, direct) = match create(ngx, list, size, o.preset) {
+            Ok(f) => (f, None),
+            Err(core_err) => {
+                let Some(d) = DIRECT_NR.get_or_init(|| load_direct_nr(&host.device)).as_ref() else {
+                    return fail(&mut session, why_not(ngx, core_err));
+                };
+                match create_direct(ngx, d, list, size, o.preset) {
+                    Ok(f) => (f, Some(d)),
+                    Err(direct_err) => {
+                        tracing::warn!(%direct_err, "DLSS 5 direct: refused");
+                        return fail(&mut session, why_not(ngx, core_err));
+                    }
+                }
             }
         };
-        tracing::info!(?size, format = desc.Format.0, render = ?inputs.render, "DLSS 5: the pass is made for the picture as shown");
-        session.pass = Some(Arc::new(Pass { feature, output, key }));
+        let via = if direct.is_some() { "direct DLL" } else { "NGX core" };
+        tracing::info!(?size, format = desc.Format.0, render = ?inputs.render, %via, "DLSS 5: the pass is made for the picture as shown");
+        session.pass = Some(Arc::new(Pass { feature: std::mem::ManuallyDrop::new(feature), output, key, direct }));
         session.refused = None;
         session.frames = 0;
     }
@@ -407,7 +698,13 @@ pub(crate) fn at_present(
         // SAFETY: the picture in a layout shaders read, frame generation's copies of the
         // depth and motion vectors at rest (read by shaders), and our texture, written
         // through unordered access; all live until the list has run (retired above).
-        let r = unsafe { (ngx.evaluate)(list.as_raw(), f.handle as *const c_void, map.params, std::ptr::null()) };
+        let r = unsafe {
+            let (list, handle) = (list.as_raw(), f.handle as *const c_void);
+            match pass.direct {
+                None => (ngx.evaluate)(list, handle, map.params, std::ptr::null()),
+                Some(d) => (d.forward_evaluate)(d.evaluate, list, handle, map.params, std::ptr::null()),
+            }
+        };
         f.history.evaluated(frame, r);
         r
     };

@@ -294,7 +294,7 @@ pub(super) fn rebinding(s: &State) -> Option<usize> {
 
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
 pub fn is_open() -> bool {
-    super::menu_open()
+    super::menu_open() || crate::modules::offline_store::details_capturing()
 }
 
 fn nearest_sens_idx(sens: f32) -> usize {
@@ -361,7 +361,17 @@ fn post_close_step(
 /// stick/trigger drift), and `raw_vks` (currently held keyboard virtual keys).
 /// Returns true if the title is to get no input from this poll.
 pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
+    // Keep the settings menu's edge state current while Store details own the poll,
+    // including the closing press, without routing input into the title.
+    let details_blocked = crate::modules::offline_store::details_input(held, pad_buttons, raw_vks);
     let mut guard = state();
+    if details_blocked {
+        if let Some(s) = guard.as_mut() {
+            s.menu.held = held;
+        }
+        mouse::clear_menu_clicks();
+        return true;
+    }
     let Some(s) = guard.as_mut() else {
         return false;
     };
@@ -570,6 +580,8 @@ pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.look.choosing = None;
     s.menu.look.editing = false;
+    // A bar menu left open would open again with the settings.
+    s.menu.look.open = None;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -1036,7 +1048,7 @@ fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, darner_core::i18n::text("menu.title"), Tone::Heading)];
     let page_names = [
         darner_core::i18n::text("menu.page.picture"),
-        darner_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
+        darner_core::i18n::text("look.tab.controls"),
         darner_core::i18n::text("menu.page.untested"),
     ];
     let tabs_width: u16 = page_names

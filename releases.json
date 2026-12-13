@@ -219,6 +219,14 @@
           "sha256": "689958981de7d5d15a6807651ea147c9c063bee49de99a92bed54b1c8d3b1ded"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.13.01",
+      "name": "Darner v2026.12.13.01",
+      "body": "**New**\n- **DLSS 5** (F1 > DLSS 5, off by default; NVIDIA cards, with DLSS as the upscaler): NVIDIA's neural rendering pass on the finished picture, with style, intensity and structure options. It costs frame rate. Not yet checked with display HDR on. `darner.exe` now carries NVIDIA's DLSS files for it, so the download is about 320 MB bigger.\n- **Fast camera turns:** the motion the game reports for a fast turn is now the real one. Upscalers and frame generation no longer draw the player or the car twice, or break them up, when the camera turns quickly. `DARNER_TURN_LIMIT=1` brings the old behaviour back.\n- **Ray Reconstruction guides:** smudges on ray-traced glass and skin are handed to Ray Reconstruction separately, for sharper glass reflections in motion and more skin detail.\n- **NVIDIA shader heap:** when the driver's shader heap is below 1024 MiB, the start sets it to 2048 MiB by itself and starts the game again (Windows asks for administrator permission once). With the default heap the game ends with \"device removed\".\n\n**Faster**\n- **Ray Reconstruction reflections:** each Reflection quality level now traces where the picture needs it most. Measured at 4K with DLSS Performance at medium on an RTX 5070 Ti: about 11% more frames a second, 22% more in the slowest tenth, about 360 MB less video memory, and a picture a blind test picked as the better one.\n- Ray Reconstruction's helper passes do less work each frame.\n- Ray-tracing structures are built for faster tracing (`DARNER_RT_FAST_TRACE=0` builds them as before).\n- The F3 panel asks the driver for the card's memory once a second, not several times every refresh.\n\n**Fixed**\n- Ray Reconstruction uses the Reflection quality that F1 shows from the start. Before, it used medium until the row was changed.\n- With ray tracing off, the mirror in the first house's bathroom shows the room. It was black.\n- An empty `shader-replace` folder beside `darner.exe` no longer switches off the built-in replacement shaders (white or wavy reflections, missing ray-traced shadows).\n- F3: the frame generation row shows Streamline's frame generation. It said OFF while it ran.\n- F1's live card shows the same FPS and FG figures as the corner line with frame generation on.\n- The start notice's frame generation line follows what frame generation does; it no longer says \"asked for, not running\" while it runs.\n- F1 with the mouse: one click a menu frame, and no clicks fire after the import dialog or a key rebind.\n- Linux/Proton on NVIDIA: no shader heap question or warning at start (the heap cannot be read there).\n\n**Known issues**\n- With \"Dark screen edges\" and \"Screen overlay\" turned off, square blocks can show around treetops and birds against the sky. Turn both back on in F1 for a clean picture. `DARNER_POSTFX_GRID=1` is a test that clears the sky but can darken shaded walls against a low sun.\n- Changing a game setting that rebuilds the picture (such as Soft shadows) in the middle of a game can end it. Change those in the main menu, or start again after changing them.\n- Settings on F1's Untested page above their default can break shadows. Leave them at default.\n- Frame generation at a base rate under about 40 frames a second ghosts on fast motion; 2x is the cleanest.\n- Ray Reconstruction on/off takes effect at the next start.\n\n**Download:** `darner.exe` is about 380 MB with NVIDIA's DLSS files and too large for this page. It is in the #releases channel on Fluxer.\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: dfcaf56722c351d42cbe76ad90c1862cb9eb9a57879c47502f297896d1cd776a\n",
+      "prerelease": false,
+      "published": "2026-12-13T17:34:42Z",
+      "assets": []
     }
   ],
   "refs": [
@@ -265,6 +273,7 @@
     "refs/tags/v2026.12.11.02",
     "refs/tags/v2026.12.12.01",
     "refs/tags/v2026.12.12.02",
-    "refs/tags/v2026.12.12.03"
+    "refs/tags/v2026.12.12.03",
+    "refs/tags/v2026.12.13.01"
   ]
 }

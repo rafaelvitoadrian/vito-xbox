@@ -15,7 +15,7 @@ use darner_gpu::overlay::dmenu;
 
 use crate::modules::gameinput::mouse;
 
-use super::State;
+use super::{State, neural};
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
 /// Where the cursor is in the new look.
@@ -79,6 +79,7 @@ pub(super) enum Item {
     Text,
     /// NVIDIA's shader heap.
     Heap,
+    Neural(&'static str),
     /// One of `super::extra::STARTS`.
     Start(usize),
     /// Writes every F10 setting to a shareable `.ini` (`super::share`).
@@ -486,6 +487,14 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
+    let after_picture = tabs.iter().position(|t| t.name == "look.tab.picture").map_or(1, |i| i+1);
+    tabs.insert(after_picture, Tab {
+        name: "DLSS 5",
+        sections: vec![Section {
+            title: "Neural rendering",
+            items: neural::rows().map(Item::Neural).collect(),
+        }],
+    });
     fill_bindings(&mut tabs, mouse::profile());
     // Tested options this layout does not name: under "Other" in the first tab.
     let other: Vec<Item> = (0..s.opts.len())
@@ -572,6 +581,7 @@ fn label_of(s: &State, item: Item) -> String {
         Item::Start(i) => t(&format!("look.start.{}.label", super::extra::STARTS[i].key)).to_owned(),
         Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
+        Item::Neural(k) => neural::label(k),
         Item::Heap => t("look.heap.label").to_owned(),
         Item::See => t("look.see.label").to_owned(),
         Item::Console => t("look.console.label").to_owned(),
@@ -736,6 +746,7 @@ fn rows(tab: &Tab) -> Vec<Item> {
 }
 
 fn t(key: &str) -> &str {
+    if matches!(key, "DLSS 5" | "Neural rendering") { return key; }
     darner_core::i18n::text(key)
 }
 
@@ -743,6 +754,10 @@ fn t(key: &str) -> &str {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
+        Item::Neural(k) => {
+            let r = neural::row(k);
+            Some((r.values.len(), r.at))
+        }
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -768,6 +783,9 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 /// The row given its value `to`, an index as [`values_of`] counts.
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
+        Item::Neural(k) => {
+            s.menu.note = neural::set(&s.path, k, Some(to)).err();
+        }
         Item::Opt(o) => {
             if menu::index(s.opts[o].wanted) != to {
                 menu::change(s, o, menu::pick(to));
@@ -864,15 +882,22 @@ pub(super) fn mouse(s: &mut State) -> bool {
     if hover(s, point) {
         changed = true;
     }
-    for (at, size) in clicks {
-        let hit = dmenu::painted_output().and_then(|output| client_to_output(at, size, output)).and_then(dmenu::hit_at);
-        if let Some(hit) = hit {
-            click(s, hit);
-            changed = true;
-        }
+    let hit_of = |(at, size): mouse::MenuClick| dmenu::painted_output().and_then(|output| client_to_output(at, size, output)).and_then(dmenu::hit_at);
+    if let Some(hit) = first_hit(clicks, hit_of) {
+        click(s, hit);
+        changed = true;
     }
     settle_top(s);
     changed
+}
+
+/// The one click a menu frame takes: the first of its clicks that lands on something. The
+/// click places are those of the last painted menu, and a click that lands changes the menu
+/// (another tab, a value list, the question), which is painted again only at the next present.
+/// A second click tested against the old places would hit what was there before, such as a
+/// row of the old tab, and change a setting on the new one. So the rest are dropped.
+fn first_hit(clicks: Vec<mouse::MenuClick>, hit_of: impl Fn(mouse::MenuClick) -> Option<dmenu::Hit>) -> Option<dmenu::Hit> {
+    clicks.into_iter().find_map(hit_of)
 }
 
 /// The place among the tab's rows of line `row` of the painted list: the lines before it that
@@ -1218,6 +1243,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let n = TEXTS.len();
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
+            }
+            Some(&Item::Neural(k)) => {
+                let r = neural::row(k);
+                let n = r.values.len();
+                let to = (act & RESET == 0).then_some((r.at + if back { n - 1 } else { 1 }) % n);
+                s.menu.note = neural::set(&s.path, k, to).err();
             }
             Some(Item::Heap) => {
                 if act & RESET == 0 {
@@ -1620,6 +1651,13 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Neural(k) => {
+                    let r = neural::row(k);
+                    Line::Row {
+                        label: neural::label(k), value: r.values[r.at].clone(), values: r.values,
+                        control: if matches!(k, "enabled" | "mask" | "ui") { Control::Switch(r.at == 1) } else { Control::Choice }, dim: false, pending: false,
+                    }
+                }
                 Item::Heap => {
                     let read = super::extra::heap();
                     let pending = super::extra::asked().is_some_and(|a| Some(Some(a)) != read);
@@ -1798,6 +1836,11 @@ fn view(s: &State) -> View {
             TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
             Vec::new(),
         ),
+        Some(&Item::Neural(k)) => {
+            let r = neural::row(k);
+            let options = r.values.into_iter().enumerate().map(|(i,v)| (v, i == r.at)).collect();
+            (neural::label(k), r.help, options, vec![darner_gpu::dlss::neural::status()])
+        }
         Some(Item::Heap) => {
             let read = super::extra::heap();
             let mut notes = vec![t("look.heap.admin").to_owned()];
@@ -1898,6 +1941,9 @@ fn view(s: &State) -> View {
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
             options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
             let mut notes = Vec::new();
+            if opt.def.key == "upscaler" {
+                notes.push("Select DLSS and use the DLSS 5 tab for optional neural rendering.".to_owned());
+            }
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
                 notes.push(darner_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
@@ -2039,16 +2085,26 @@ fn view(s: &State) -> View {
     view
 }
 
-/// What the game runs at now, for the card beside the values.
-fn live_card(chinese: bool) -> Option<dmenu::Live> {
-    let (fps, busy, memory) = darner_gpu::overlay::perf::live();
-    if fps.is_none() && memory.is_none() {
-        return None;
-    }
+/// The card's line under the big figure: the label, the frame generation rate when it is on
+/// (as the corner panel shows it), and the card's busy share.
+fn live_line(rates: Option<darner_gpu::overlay::display::Rates>, busy: Option<f64>) -> String {
     let mut line = vec![t("look.live.fps").to_owned()];
+    if let Some(generated) = rates.and_then(|r| r.generated) {
+        line.push(darner_core::i18n::format("look.live.generated", &[&format!("{generated:.0}")]));
+    }
     if let Some(busy) = busy {
         line.push(darner_core::i18n::format("look.live.busy", &[&format!("{busy:.0}")]));
     }
+    line.join(" · ")
+}
+
+/// What the game runs at now, for the card beside the values.
+fn live_card(chinese: bool) -> Option<dmenu::Live> {
+    let (rates, busy, memory) = darner_gpu::overlay::perf::live();
+    if rates.is_none() && memory.is_none() {
+        return None;
+    }
+    let line = live_line(rates, busy);
     let gb = |bytes: u64| format!("{:.1}", bytes as f64 / (1u64 << 30) as f64);
     let mut memory_line = memory.map_or_else(String::new, |(used, budget)| {
         darner_core::i18n::format("look.live.memory", &[&gb(used), &gb(budget)])
@@ -2061,8 +2117,8 @@ fn live_card(chinese: bool) -> Option<dmenu::Live> {
     }
     Some(dmenu::Live {
         title: upper(t("look.live.title"), chinese),
-        figure: fps.map_or_else(|| "--".to_owned(), |f| format!("{f:.0}")),
-        line: line.join(" · "),
+        figure: rates.map_or_else(|| "--".to_owned(), |r| format!("{:.0}", r.fps)),
+        line,
         memory: memory.filter(|&(_, budget)| budget > 0).map(|(used, budget)| used as f32 / budget as f32),
         memory_line,
     })
@@ -2304,6 +2360,28 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn neural_tab_follows_picture_for_every_upscaler() {
+        use super::super::{Opt, file, parse};
+        let opts: Vec<_> = darner_game::settings::SETTINGS.iter().map(|def| Opt {
+            def, wanted: None, running: None, queued: None, title: None, env: None,
+        }).collect();
+        let mut state = State {
+            path: Default::default(), file: file::File::parse(""), opts,
+            menu: menu::Menu::default(), manager: None, live: false, applied: false,
+        };
+        let i = state.opts.iter().position(|o| o.def.key == "upscaler").unwrap();
+        assert_eq!(parse(state.opts[i].def, "DLSS 5"), None);
+        for name in ["dlss", "fsr", "off", "dittosr"] {
+            state.opts[i].wanted = parse(state.opts[i].def, name).unwrap();
+            let pages = tabs(&state);
+            let picture = pages.iter().position(|p|p.name=="look.tab.picture").unwrap();
+            assert_eq!(pages[picture+1].name, "DLSS 5");
+            assert_eq!(rows(&pages[picture+1])[0], Item::Neural("enabled"));
+            assert!(!rows(&pages[picture]).contains(&Item::Neural("enabled")));
+        }
+    }
+
     /// Every key the layout names, with its `+`/`*` mark taken off.
     fn layout_keys() -> Vec<&'static str> {
         LAYOUT.iter().flat_map(|(_, sections)| sections.iter()).flat_map(|(_, keys)| keys.iter()).map(|k| k.trim_start_matches(['+', '*'])).collect()
@@ -2399,6 +2477,18 @@ mod tests {
         for key in [QUICK, SEARCH, "look.section.quick", "look.section.recent", "look.section.rt_shadows", "look.search.hint", "look.search.found", "look.waiting.title", "look.live.memory", "look.tag.same_key"] {
             assert!(darner_core::i18n::lookup(key).is_some(), "{key} has no text");
         }
+    }
+
+    /// The NOW card's line shows what the corner panel shows: with frame
+    /// generation its FG figure too, and without it no FG part.
+    #[test]
+    fn the_now_card_line_has_the_panels_fg_figure() {
+        use darner_gpu::overlay::display::Rates;
+        let busy = Some(97.0);
+        let on = live_line(Some(Rates { fps: 40.7, generated: Some(80.6) }), busy);
+        assert_eq!(on, "fps · FG 81 · card 97% busy");
+        let off = live_line(Some(Rates { fps: 40.7, generated: None }), busy);
+        assert_eq!(off, "fps · card 97% busy");
     }
 
     /// Darner's Advanced tab is the layout's last, after Tools, and every row
@@ -2553,5 +2643,22 @@ mod tests {
             ppm.extend_from_slice(&p[..3]);
         }
         std::fs::write(path, ppm).unwrap();
+    }
+
+    /// The reviewer's case on #1038: a click on a tab and a second one in the same menu frame,
+    /// on a spot that is a row of the old tab and empty on the new one. Only the tab is taken;
+    /// tested against the old tab's places, the second click would step a setting of the new
+    /// tab. A click that lands on nothing does not use up the frame's one click.
+    #[test]
+    fn a_menu_frame_takes_one_click_so_a_second_one_cannot_hit_the_old_tab() {
+        let places = |((x, y), _): mouse::MenuClick| match (x, y) {
+            (260, 120) => Some(dmenu::Hit::Tab(1)),
+            (384, 168) => Some(dmenu::Hit::Row { row: 2, back: false }),
+            _ => None,
+        };
+        let size = (1280, 720);
+        assert_eq!(first_hit(vec![((260, 120), size), ((384, 168), size)], places), Some(dmenu::Hit::Tab(1)));
+        assert_eq!(first_hit(vec![((5, 5), size), ((384, 168), size)], places), Some(dmenu::Hit::Row { row: 2, back: false }));
+        assert_eq!(first_hit(vec![], places), None);
     }
 }

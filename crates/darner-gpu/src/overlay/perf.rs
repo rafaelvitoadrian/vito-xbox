@@ -203,31 +203,41 @@ pub(super) fn busy_percent() -> Option<f64> {
     busy.is_finite().then_some(f64::from(busy))
 }
 
-/// What the settings menu's live card shows (F1): presents a second, the card's busy
-/// share in percent, and the card's own memory in use and its budget, in bytes. The rate
-/// is over the time since the last call (a call at most every second or so, as the menu
-/// refreshes); none until there are two calls under three seconds apart.
-pub fn live() -> (Option<f32>, Option<f64>, Option<(u64, u64)>) {
+/// What the settings menu's live card shows (F1): the frame rates of the frame-rate line
+/// (the same figures, with any panel setting; none until the first second is counted), the
+/// card's busy share in percent, and the card's own memory in use and its budget, in bytes.
+pub fn live() -> (Option<super::display::Rates>, Option<f64>, Option<(u64, u64)>) {
+    (super::display::rates(), busy_percent(), memory_now())
+}
+
+/// `DARNER_PANEL_READINGS=0`: the F3 panel takes no readings of its own (the card's memory,
+/// CPU use, RAM), a test of whether they cost the frame (#1060: with the panel open, p95 and
+/// p99 about 13% worse while the card idles, and painting off the present thread did not
+/// help). The panel then shows those rows empty.
+pub(crate) fn panel_readings_off() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| std::env::var("DARNER_PANEL_READINGS").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// The card's memory groups for the F3 panel (`Host::video_memory_groups`), asked of the
+/// driver at most once a second: the panel asked up to three times every refresh, each two
+/// driver queries, on the thread that presents. None with [`panel_readings_off`].
+pub(crate) fn panel_vram() -> Option<[[u64; 4]; 2]> {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
-    static LAST: Mutex<Option<(Instant, u64, f32)>> = Mutex::new(None);
-    let now = Instant::now();
-    let count = PRESENTS.load(Ordering::Relaxed);
+    if panel_readings_off() {
+        return None;
+    }
+    static LAST: Mutex<Option<(Instant, Option<[[u64; 4]; 2]>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let rate = match *last {
-        // Under a second since the reading: the rate measured then (the menu repaints
-        // on every key, which must not make it a rate over a few frames).
-        Some((at, _, rate)) if now.duration_since(at) < Duration::from_secs(1) => {
-            return (rate.is_finite().then_some(rate), busy_percent(), memory_now());
-        }
-        Some((at, was, _)) if now.duration_since(at) < Duration::from_secs(3) => {
-            count.saturating_sub(was) as f32 / now.duration_since(at).as_secs_f32()
-        }
-        _ => f32::NAN,
-    };
-    *last = Some((now, count, rate));
-    let rate = rate.is_finite().then_some(rate);
-    (rate, busy_percent(), memory_now())
+    if let Some((at, groups)) = *last
+        && at.elapsed() < Duration::from_secs(1)
+    {
+        return groups;
+    }
+    let groups = crate::host::host().and_then(|h| h.video_memory_groups());
+    *last = Some((Instant::now(), groups));
+    groups
 }
 
 /// The card's own memory in use and its budget, in bytes.
@@ -692,6 +702,9 @@ mod sampler {
         /// The CPU's and memory's readings (Darner's panel), every half
         /// second, and a bar of each history graph.
         fn sample_pc(&mut self, now: Instant) {
+            if super::panel_readings_off() {
+                return;
+            }
             let cpu = cpu_times();
             let clock = [
                 crate::host::CARD_CLOCK_TOTAL[0].load(Ordering::Relaxed),
@@ -723,7 +736,7 @@ mod sampler {
                 Some(_) => {}
                 None => self.cpu_then = Some((now, cpu, clock, draws, dropped)),
             }
-            let vram = crate::host::host().and_then(|h| h.video_memory_groups()).map(|g| g[0]);
+            let vram = crate::overlay::perf::panel_vram().map(|g| g[0]);
             let fps = self.presents_per_second() as f32;
             let samples = [
                 fps / 60.0,
@@ -802,26 +815,26 @@ mod sampler {
                     g.push(metric(t("perf.output"), format!("{w}X{h}{hdr}"), theme::TEXT));
                 }
                 let (upscaler, on) = match crate::dlss::upscaler() {
-                    crate::dlss::DLSS => ("DLSS".to_owned(), true),
+                    crate::dlss::DLSS => (if crate::dlss::neural::running() { "DLSS 5" } else { "DLSS" }.to_owned(), true),
                     crate::dlss::FSR => ("FSR".to_owned(), true),
                     crate::dlss::DITTO => ("DITTOSR".to_owned(), true),
                     _ => (t("perf.upscaler.own").to_uppercase(), false),
                 };
                 g.push(metric(t("perf.upscaler"), upscaler, if on { theme::CYAN } else { theme::MUTED }));
-                let (each, _, _, _) = super::generation();
-                match crate::dlssfg::running() {
-                    Some(made) => {
-                        let times = crate::dlssfg::generated_each() + 1;
-                        let shown = if each > 1 { format!("  {:.0} FPS", fps * each as f32) } else { String::new() };
-                        g.push(StatRow::Metric {
-                            label: t("perf.frame_gen").to_uppercase(),
-                            value: format!("{} {times}X{shown}", made.name()).to_uppercase(),
-                            color: theme::MINT,
-                            bold: true,
-                            small: false,
-                        });
-                    }
-                    None => g.push(metric(t("perf.frame_gen"), t("perf.off").to_uppercase(), theme::MUTED)),
+                // By `generation`, which knows Streamline's frame generation too: asked of
+                // darner's own alone (`crate::dlssfg::running`), the row said OFF while
+                // Streamline generated (2026-12-13).
+                let (each, name, _, _) = super::generation();
+                if each > 1 {
+                    g.push(StatRow::Metric {
+                        label: t("perf.frame_gen").to_uppercase(),
+                        value: format!("{name} {each}X  {:.0} FPS", fps * each as f32).to_uppercase(),
+                        color: theme::MINT,
+                        bold: true,
+                        small: false,
+                    });
+                } else {
+                    g.push(metric(t("perf.frame_gen"), t("perf.off").to_uppercase(), theme::MUTED));
                 }
                 let (reflex, on) = match crate::reflex::mode_now() {
                     2 => (t("perf.reflex.boost"), true),
@@ -861,7 +874,7 @@ mod sampler {
                     groups.push(g);
                 }
             }
-            let groups_vram = crate::host::host().and_then(|h| h.video_memory_groups());
+            let groups_vram = crate::overlay::perf::panel_vram();
             if part("MEMORY", true) {
                 let (working, _) = process_memory();
                 let mut g = vec![
@@ -1018,15 +1031,16 @@ mod sampler {
                     rows.push(line(t("perf.output"), format!("{w}x{h}{hdr}"), Tone::Value));
                 }
                 let upscaler = match crate::dlss::upscaler() {
-                    crate::dlss::DLSS => "DLSS".to_owned(),
+                    crate::dlss::DLSS => if crate::dlss::neural::running() { "DLSS 5" } else { "DLSS" }.to_owned(),
                     crate::dlss::FSR => "FSR".to_owned(),
                     crate::dlss::DITTO => "DittoSR".to_owned(),
                     _ => t("perf.upscaler.own").to_owned(),
                 };
                 rows.push(line(t("perf.upscaler"), upscaler, Tone::Value));
-                let generation = match crate::dlssfg::running() {
-                    Some(g) => format!("{} {}x", g.name(), crate::dlssfg::generated_each() + 1),
-                    None => t("perf.off").to_owned(),
+                // (as the painted panel's row: Streamline's frame generation too)
+                let generation = match super::generation() {
+                    (each, name, _, _) if each > 1 => format!("{name} {each}x"),
+                    _ => t("perf.off").to_owned(),
                 };
                 rows.push(line(t("perf.frame_gen"), generation, Tone::Value));
                 let reflex = match crate::reflex::mode_now() {
@@ -1181,7 +1195,7 @@ mod sampler {
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
             rows.push(line("Commit", format!("{:.1} GB", gb(crate::host::private_bytes())), Tone::Value));
-            if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
+            if let Some(g) = crate::overlay::perf::panel_vram() {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));

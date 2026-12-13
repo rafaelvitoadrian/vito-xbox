@@ -288,6 +288,7 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::population(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // `DARNER_RECORD_GUARD=0` (on by default; F1 > Advanced): the title's record
@@ -635,9 +636,9 @@ fn apply_rr_patches(hash: &str, base: usize) {
     if applied == sites.len() {
         dlss::set_reflection_routes(true, true);
         let tier = match quality {
-            0 => "low (full-grid, 0.25 spp)",
-            1 => "medium (full-grid, 0.50 spp)",
-            2 => "high (full-grid, 0.75 spp)",
+            0 => "low (full-grid, adaptive 1/16-1/4 spp)",
+            1 => "medium (full-grid, adaptive 1/8-1/2 spp)",
+            2 => "high (full-grid, adaptive 1/4-1.00 spp)",
             _ => "ultra (full-grid, 1.00 spp)",
         };
         println!("title patch    DARNER_RR=1: {applied} Ray Reconstruction patches applied; reflection_quality={tier}");

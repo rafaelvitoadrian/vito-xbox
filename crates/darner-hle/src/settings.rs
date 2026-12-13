@@ -23,6 +23,7 @@ mod extra;
 mod file;
 mod lighting;
 mod look;
+mod neural;
 mod menu;
 mod picture;
 mod share;
@@ -162,6 +163,10 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// Held by each test that puts a `State` in [`STATE`], so two such tests run at once do not
+/// take or replace each other's.
+#[cfg(test)]
+pub(crate) static STATE_TESTS: Mutex<()> = Mutex::new(());
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
@@ -182,8 +187,8 @@ static LOD_SAID: AtomicU8 = AtomicU8::new(0);
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// Ray Reconstruction reflection quality tier from `settings.ini` (`reflection_quality`):
-/// 0 = low (full-grid, 0.25 spp), 1 = medium (default: full-grid, 0.50 spp),
-/// 2 = high (full-grid, 0.75 spp), 3 = ultra (full-grid, 1.00 spp).
+/// 0 = low (full-grid, adaptive 1/16-1/4 spp), 1 = medium (default: full-grid, adaptive 1/8-1/2 spp),
+/// 2 = high (full-grid, adaptive 1/4-1.00 spp), 3 = ultra (full-grid, 1.00 spp).
 pub fn rr_reflection_quality() -> u32 {
     let guard = state();
     let Some(s) = guard.as_ref() else { return 1 };
@@ -650,6 +655,7 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 }
 
 pub fn load(path: PathBuf) {
+    neural::load(&path);
     let text = match read_text(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1143,14 +1149,16 @@ pub unsafe fn applying(block: *mut u8) {
                 draw.and_then(|d| draw_distance_value(o.def.key, base, d))
             }));
         }
-        if o.def.key == "reflection_quality" {
-            let tier = o.written().map_or(1u32, |v| (v.round() as i32).clamp(0, 3) as u32);
-            update_rr_reflection_quality(tier);
-        }
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
+        if o.def.key == "reflection_quality" {
+            // Ray Reconstruction's sampling follows the setting the title runs with: ours where
+            // F1 set one, else the title's own (its save or graphics preset), not a fixed medium.
+            let tier = (o.written().unwrap_or(was).round() as i32).clamp(0, 3) as u32;
+            update_rr_reflection_quality(tier);
+        }
         if o.def.key == "frame_rate" {
             // The title asks for no frame interval under 60's, whatever its cap: above 60 the
             // host's frame clock paces at the cap (`darner_gpu::frame::set_rate_cap`).
@@ -1412,6 +1420,7 @@ mod tests {
     /// sets [`super::STATE`].
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
+        let _state = super::STATE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let taa = SETTINGS
             .iter()
             .find(|s| s.key == "taa")

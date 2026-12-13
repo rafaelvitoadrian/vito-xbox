@@ -56,6 +56,7 @@ use windows::core::Interface;
 use crate::object::This;
 
 pub(crate) mod rr;
+pub mod neural;
 pub use crate::draw::set_reflection_routes;
 pub use rr::set_reflection_quality;
 
@@ -914,6 +915,8 @@ unsafe extern "C" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
     }
     // SAFETY: NGX passes a terminated string, valid for the call.
     let text = unsafe { std::ffi::CStr::from_ptr(message.cast()) };
+    #[cfg(test)]
+    eprintln!("NGX: {}", text.to_string_lossy().trim_end());
     // This callback is registered only when DARNER_DLSS_LOG=1. Keep it at INFO
     // so an opt-in NGX capture is available in ordinary release builds too;
     // the release logging cap intentionally filters DEBUG events.
@@ -1003,6 +1006,10 @@ fn preset_name(preset: u32) -> String {
 pub fn prepare() -> Result<String, String> {
     let _zone = darner_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
+    prepare_device(&host.device)
+}
+
+fn prepare_device(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result<String, String> {
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
     let get_capability = export(module, c"NVSDK_NGX_D3D12_GetCapabilityParameters")?;
@@ -1058,7 +1065,7 @@ pub fn prepare() -> Result<String, String> {
             NGX_ENGINE_CUSTOM,
             c"1.0".as_ptr().cast(),
             data.as_ptr(),
-            host.device.as_raw(),
+            device.as_raw(),
             NGX_VERSION_API,
             info,
         )
@@ -1710,9 +1717,11 @@ fn make_rr_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    // `NVSDK_NGX_DLSS_Denoise_Mode_DLUnified = 1`, `NVSDK_NGX_DLSS_Roughness_Mode_Packed = 1` / `Unpacked = 0`.
+    // `NVSDK_NGX_DLSS_Denoise_Mode_DLUnified = 1`, `NVSDK_NGX_DLSS_Roughness_Mode_Packed = 1` / `Unpacked = 0`,
+    // `NVSDK_NGX_DLSS_Depth_Type_HW = 1` (title supplies reversed-Z hardware depth, not linear depth).
     map.set_i32(c"DLSS.Denoise.Mode", 1);
     map.set_u32(c"DLSS.Roughness.Mode", u32::from(roughness_packed));
+    map.set_u32(c"DLSS.Use.HW.Depth", 1);
     // `NVSDK_NGX_RayReconstruction_Hint_Render_Preset_Default = 0`, or the one `DARNER_RR_PRESET` asks.
     // Which model NGX makes it from: the model folder's, else the driver's own (often older).
     match model_folder().map(|f| std::path::Path::new(&f).join(crate::fetched::DLSSD_MODEL)).filter(|p| p.is_file()) {
@@ -1840,8 +1849,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let title_list = read::<usize>(desc, 0x10) as This;
     // `FfxApiResource`: the resource first, 0x30 bytes each.
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
-    let (color, depth, vectors, exposure, out) =
-        (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    let (color, depth, vectors, exposure, reactive, transparency, out) = (
+        resource(0x18),
+        resource(0x48),
+        resource(0x78),
+        resource(0xA8),
+        resource(0xD8),
+        resource(0x108),
+        resource(0x138),
+    );
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     if ctx.fsr.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
@@ -1902,7 +1918,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
     let mut code = FFX_ERROR;
     let mut ran = false;
-    let (title_depth, title_vectors) = (depth, vectors);
+    let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         let found = (
@@ -1950,9 +1966,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     hdr: ctx.flags & FFX_HDR != 0,
                     motion_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
                     reset,
+                    color_title: title_color,
+                    primary_color: color_res,
                     depth_title: title_depth as usize,
                     primary_depth: depth_res,
                     primary_motion: vectors_res,
+                    reactive_title: reactive,
+                    transparency_title: transparency,
                 },
             );
             if let Some(guides) = guides {
@@ -2025,6 +2045,30 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                             c"GBuffer.SpecularMvec",
                             guides.specular_motion.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
                         );
+                        map.set_resource(
+                            c"DLSSD.ColorBeforeTransparency",
+                            guides.color_before_transparency.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
+                        map.set_resource(
+                            c"DLSSD.DepthOfFieldGuide",
+                            guides.dof_guide.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
+                        map.set_resource(
+                            c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide",
+                            guides.sss_guide.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
+                        map.set_resource(
+                            c"DLSSD.ResponsivityMask",
+                            guides.responsivity_mask.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
+                        map.set_resource(
+                            c"DLSS.TransparencyLayer",
+                            guides.transparency_layer.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
+                        map.set_resource(
+                            c"DLSS.TransparencyLayerMvecs",
+                            guides.transparency_mvecs.as_ref().map_or(std::ptr::null_mut(), ID3D12Resource::as_raw),
+                        );
                         map.set_u32(c"DLSS.Input.DiffuseAlbedo.Subrect.Base.X", 0);
                         map.set_u32(c"DLSS.Input.DiffuseAlbedo.Subrect.Base.Y", 0);
                         map.set_u32(c"DLSS.Input.SpecularAlbedo.Subrect.Base.X", 0);
@@ -2035,6 +2079,18 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                         map.set_u32(c"DLSS.Input.Roughness.Subrect.Base.Y", 0);
                         map.set_u32(c"DLSSD.SpecularHitDistance.Subrect.Base.X", 0);
                         map.set_u32(c"DLSSD.SpecularHitDistance.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSSD.ColorBeforeTransparency.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSSD.ColorBeforeTransparency.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSSD.DepthOfFieldGuide.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSSD.DepthOfFieldGuide.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSSD.ResponsivityMask.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSSD.ResponsivityMask.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSS.TransparencyLayer.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSS.TransparencyLayer.Subrect.Base.Y", 0);
+                        map.set_u32(c"DLSS.TransparencyLayerMvecs.Subrect.Base.X", 0);
+                        map.set_u32(c"DLSS.TransparencyLayerMvecs.Subrect.Base.Y", 0);
                         map.set_pointer(c"WorldToViewMatrix", world_to_view.as_ptr().cast());
                         map.set_pointer(c"ViewToClipMatrix", view_to_clip.as_ptr().cast());
                         // SAFETY: an open host list, a live RR feature, its map, and stack matrices alive through the call.

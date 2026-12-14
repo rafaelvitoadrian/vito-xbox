@@ -2595,6 +2595,15 @@ pub(crate) fn host_if_initialized() -> Option<&'static Host> {
     initialized(&HOST)
 }
 
+/// Whether the title's frame reset, which makes every target again at once, can lock up the whole
+/// PC here: NVIDIA's Linux driver 620 under Wine fails to map the new memory
+/// (`intermapRegisterDmaMapping`, NVIDIA/open-gpu-kernel-modules#1540; #1016).
+pub fn frame_reset_can_freeze() -> bool {
+    static NVIDIA: OnceLock<bool> = OnceLock::new();
+    on_wine()
+        && host_if_initialized().is_some_and(|h| *NVIDIA.get_or_init(|| h.is_discrete_nvidia()))
+}
+
 pub(crate) fn host_cell() -> &'static OnceLock<Option<Host>> {
     &HOST
 }
@@ -2605,6 +2614,7 @@ pub(crate) fn host() -> Option<&'static Host> {
         Ok(host) => {
             require_shader_caps(&host.device);
             require_ray_queries(&host.device);
+            crate::pipeline::refuse_broken_vkd3d(&host.device);
             Some(host)
         }
         Err(e) => {

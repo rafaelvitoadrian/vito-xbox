@@ -464,11 +464,12 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "heat_haze", store: Store::Menu, values: ON_OFF, first: Some("DARNER_NO_HEAT_HAZE") },
     // DLSS Ray Reconstruction (`DARNER_RR=1`): off by default, at the next start.
     Start { key: "ray_reconstruction", store: Store::Menu, values: OFF_ON, first: Some("DARNER_RR") },
-    // Its model (`DARNER_RR_PRESET`): NGX's own pick by default, or the transformer presets D and E.
+    // Its model (`DARNER_RR_PRESET`): NGX's own pick by default, shown as F (what it picks on a
+    // current driver; E on one older than 580), or the transformer presets D and E.
     Start {
         key: "rr_preset",
         store: Store::Menu,
-        values: &[("", "menu.choice.auto"), ("d", "D"), ("e", "E")],
+        values: &[("", "Auto (F)"), ("d", "D"), ("e", "E")],
         first: Some("DARNER_RR_PRESET"),
     },
     Start {
@@ -876,12 +877,16 @@ fn restart_with(switch: Option<&str>, forget: Option<&str>) -> bool {
         cmd.env(switch, "1");
         darner_gpu::pipeline::save_pipeline_cache();
     }
+    // The new process waits for this one to be gone, and this one ends without running exit
+    // handlers beside the title's threads: `exit` crashed there on some PCs, leaving a crash
+    // window and both games open.
+    crate::modules::lifecycle::wait_for_us(&mut cmd);
     match cmd.spawn() {
         Ok(_) => {
             println!("settings       menu: restarting{}", switch.map(|s| format!(" with {s}=1")).unwrap_or_default());
             crate::modules::gameinput::shutdown();
             darner_gpu::flush_frame_csv_on_exit();
-            std::process::exit(0);
+            crate::modules::lifecycle::end_for_restart();
         }
         Err(e) => {
             println!("settings       menu: restart not started ({e})");

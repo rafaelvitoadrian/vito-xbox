@@ -255,6 +255,20 @@
           "sha256": "091a832f7250b0f5a9822f45d3601bd9fa46008d90ae0e95cb5114c6f24db456"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.14.02",
+      "name": "v2026.12.14.02",
+      "body": "**New**\r\n- **Trainer (F1 > Trainer):** a tab of its own with section cards: Player, Weapons, Vehicle, Police, World, Teleport, Spawn, Money, Character, Camera and Story. Pick a card to open its page; about 100 options in all, also found by the F1 search. Any option can get a keyboard hotkey (none are set to start with; Bound hotkeys lists yours).\r\n- **Spawn any vehicle:** every vehicle in the title by name, in 22 classes. Left and right pick, Enter or a click spawns it, and its row shows Waiting, Loading and Placing. The vehicle lands on the nearest road, is yours (not stolen, nothing reported to the police) and has no tracker.\r\n- **Remove tracker:** Vehicle's page takes the tracker off the vehicle you are in. Its first use takes a few seconds.\r\n- **Money:** add $10k, $100k or $1M to the wallet.\r\n- **Don't tempt me:** one switch on the Trainer tab that, after a confirmation, takes the Trainer tab out of F1. It comes back only by setting `dont_tempt_me = off` under `[trainer]` in `trainer.ini`, next to the settings file.\r\n- **Controller bindings (F1 > Controls):** remap buttons, use paddles and record macros; trainer options can be controller actions; Create + button combinations can be bound (they do nothing on Xbox pads, and the menu says so). Generic pads' extra buttons work as paddles (`DARNER_PAD_BUTTONS` takes up to 20).\r\n\r\n**Fixed**\r\n- **AMD RX 9000:** the crash shortly after starting is gone: the three compute shaders the AMD driver crashes on are left out on these cards.\r\n- **8 GB cards** keep the title's streaming pool again.\r\n- **Trigger rumble:** no more drift rumble below about 29 km/h.\r\n\r\n**Changed**\r\n- **Linux:** setup now goes through Steam with Proton (see the Linux/Proton page); the Linux zip and the `linux/` scripts are gone.\r\n\r\n**Known issues**\r\n- Reflections can sit a little off what they reflect when the scene is drawn at a size other than 2560x1440 (for example DLSS Quality at 1440p). Upscaler mode native DLAA at 1440p avoids it.\r\n- Native 4K with Upscaler off is heavy: on cards below the top tier, use DLSS with native DLAA or a quality mode for playable frame rates.\r\n- With the F3 numbers panel open, the slowest frames are about 13% slower. Close it for the best frame rate.\r\n- With \"Dark screen edges\" and \"Screen overlay\" turned off, square blocks can show around treetops and birds against the sky. Turn both back on in F1 for a clean picture.\r\n- Changing a game setting that rebuilds the picture (such as Soft shadows) in the middle of a game can end it. Change those in the main menu, or start again after changing them.\r\n- Settings on F1's Untested page above their default can break shadows. Leave them at default.\r\n- Frame generation at a base rate under about 40 frames a second ghosts on fast motion; 2x is the cleanest.\r\n- Ray Reconstruction on/off takes effect at the next start.\r\n\r\n**Download:** `darner.exe` is about 320 MB. It is attached below and in the #releases channel on Fluxer.\r\n\r\nPut `darner.exe` where the old one was and start it. Settings carry over.\r\n\r\n**Feedback and known issues: discussion #976**\r\n\r\nsha256 of darner.exe: 997469f6a9f40e9c0ec13b50616ff41f01bf3f1347f9f7de4f36f651ded6c5e6\r\n",
+      "prerelease": false,
+      "published": "2026-12-14T20:36:13Z",
+      "assets": [
+        {
+          "name": "darner.exe",
+          "size": 318730240,
+          "sha256": "997469f6a9f40e9c0ec13b50616ff41f01bf3f1347f9f7de4f36f651ded6c5e6"
+        }
+      ]
     }
   ],
   "refs": [
@@ -304,6 +318,7 @@
     "refs/tags/v2026.12.12.03",
     "refs/tags/v2026.12.13.01",
     "refs/tags/v2026.12.13.02",
-    "refs/tags/v2026.12.14.01"
+    "refs/tags/v2026.12.14.01",
+    "refs/tags/v2026.12.14.02"
   ]
 }

@@ -206,7 +206,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.presets", &["+picture_preset", "+graphics_preset"]),
             (
                 "look.section.output",
-                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "+adapter"],
+                &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "+adapter"],
             ),
             ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "taa", "draw_distance"]),
@@ -290,6 +290,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+stats_game",
                     "+stats_picture",
                     "+stats_gpu",
+                    "+stats_gpu_temp",
                     "+stats_memory",
                     "+stats_cpu",
                     "+stats_specs",
@@ -331,6 +332,20 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                     "+haptics_gain",
                     "+generic_pads",
                     "+hid_pads",
+                ],
+            ),
+            (
+                "look.section.vibration",
+                &[
+                    "+vibration_strength",
+                    "+trigger_vibration_strength",
+                    "+vibration_game",
+                    "+vibration_braking",
+                    "+vibration_traction",
+                    "+vibration_shifts",
+                    "+vibration_damage",
+                    "+vibration_crashes",
+                    "+vibration_landings",
                 ],
             ),
             (PAD_BINDINGS, &[]),
@@ -845,6 +860,10 @@ fn tabs(s: &State) -> Vec<Tab> {
                             // leaves the untested group).
                             let o = find(k).filter(|&o| matches!(s.opts[o].def.page, Page::Picture | Page::Untested))?;
                             placed[o] = true;
+                            // Frame Warp only where the card offers it (NGX ready).
+                            if k == "frame_warp" && !darner_gpu::dlss::framewarp::offered() {
+                                return None;
+                            }
                             Some(Item::Opt(o))
                         })
                         .collect(),
@@ -2698,6 +2717,8 @@ fn view(s: &State) -> View {
                     | "sensitivity" | "invert_y" | "vehicle_auto_center" | "wheel_invert" | "lmb_melee"
             ) || o.key.starts_with("panel_")
                 || o.key.starts_with("stats_")
+                || o.key.starts_with("vibration_")
+                || o.key == "trigger_vibration_strength"
                 || super::lighting::live(o.key)
                 || super::lighting::locked(o.key)
                 || (o.key == "ds_haptics" && crate::modules::gameinput::dualsense_haptics_live())

@@ -625,6 +625,8 @@ impl Spans {
 mod copy_stream;
 mod priority;
 pub(crate) mod specs;
+/// The card's temperature for the stats panel (`DARNER_PANEL_GPU_TEMP`).
+pub(crate) mod temps;
 /// The benchmark record's row of every presented frame (`DARNER_BENCH_CSV`, `crate::bench`).
 pub(crate) mod frame_log;
 
@@ -17635,6 +17637,7 @@ impl Host {
         // The neural pass (`crate::dlss::neural`) takes the frame's depth and motion vectors
         // before frame generation's present does.
         crate::dlss::neural::frame_inputs();
+        crate::dlss::framewarp::frame_inputs();
         if !streamline
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now || fg_held)
         {
@@ -17685,6 +17688,8 @@ impl Host {
             crate::cardzones::layer(list, false, "layer: the present's copy");
             // The neural pass on the picture as shown, before it is copied or drawn.
             crate::dlss::neural::at_present(self, list, shown, [own.0, own.1]);
+            // Frame Warp on the picture as shown, after the neural pass.
+            crate::dlss::framewarp::at_present(self, list, shown, [own.0, own.1]);
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
             for plane in &over {

@@ -44,6 +44,8 @@ mod stadia;
 // Darner's MAP KEY SPEED (F1 > Controls, `DARNER_KEY_STICK_MENU`).
 mod keymenu;
 pub(crate) mod strength;
+// Darner's VIBRATION (F1 > Controls > Vibration): strengths and switches.
+pub(crate) mod vibration;
 pub use keymenu::set_key_stick_menu;
 #[cfg(any(windows, test))]
 mod touchpad;
@@ -1159,6 +1161,9 @@ impl Hub {
         // Controller bindings (F1 > Controls): a bound button leaves the pads
         // here, and what it stands for (a title button, a macro's step) goes in.
         let hot = hot | bindings::apply(&mut pads, crate::settings::is_open());
+        // The right stick now, for Frame Warp's turn with a pad (`crate::mousehook`).
+        let (stick_x, stick_y) = pads.iter().flatten().next().map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
+        crate::mousehook::note_right_stick(stick_x, stick_y);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys, hot) || darner_gpu::pipeline::holding_input();
@@ -1748,6 +1753,9 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
+    // VIBRATION (F1): the game's rumble at the rows' strengths, or none.
+    mouse::ensure_loaded();
+    let [low, high, left_trigger, right_trigger] = vibration::game_levels([low, high, left_trigger, right_trigger]);
     if playstation::enabled() {
         playstation::set_levels(left_trigger, right_trigger);
     }

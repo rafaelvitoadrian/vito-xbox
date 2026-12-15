@@ -269,6 +269,14 @@
           "sha256": "997469f6a9f40e9c0ec13b50616ff41f01bf3f1347f9f7de4f36f651ded6c5e6"
         }
       ]
+    },
+    {
+      "tag": "v2026.12.14.08",
+      "name": "Darner v2026.12.14.08",
+      "body": "**New**\n- **Supersampling (F1 > Picture > Output):** Off, 1.25x, 1.5x or 2x. The title draws above the window size and Darner scales the picture down with its own filter, for a sharper, calmer image; the window stays at its size. Up to 3840x2160 (2560x1440 on Series S). Applies at the next start. Not with NVIDIA's (Streamline) frame generation.\n- **Vibration (F1 > Controls > Vibration):** a strength for the grip motors and one for the triggers (0–100%), a switch for the title's own rumble, and switches for each driving effect: braking/ABS, wheel spin and drifts, gear shifts, engine damage, crashes and landings. Applies at once.\n- **Key press strength (F1 > Controls):** keys and mouse buttons bound to the left or right trigger press it at a set percentage, 1–100%. Two bindable keys change it by 5% while playing.\n- **GPU temperature in F3:** turn it on under F1 > Stats panel. NVIDIA cards only.\n- **Delete a profile:** on the Who's playing? screen, press Square, X or Delete, then again to confirm. The saves go to the Recycle Bin. The first profile stays.\n- **NVIDIA Reflex Frame Warp (F1 > Picture), experimental and off by default:** shifts each picture to your newest mouse aim just before it is shown. **The NVIDIA runtime it needs (`nvngx_latewarp.dll`) is not provided:** it isn't in any public NVIDIA package yet, so Darner doesn't include it, and the option stays unavailable without it. **Don't use it for now anyway:** in its current state it looks bad, with smearing on fast turns, and it doesn't suit third person. How it is called was learned from reflex2-framewarp-reshade by chasmlol (MIT), thanks!\n\n**Fixed**\n- **Ray tracing off:** red, green and yellow speckles in reflections are gone.\n- **Linux/Proton:** DLSS and FSR files download without Windows PowerShell, and frame generation is no longer switched off when GPU scheduling can't be read.\n- **Shader cache:** release and source builds no longer wipe each other's compiled shaders; the existing cache is kept on the first start.\n- **F1:** an option a launcher sets through its variable now shows that value instead of the menu's.\n\n**Changed**\n- **Trainer:** \"No weapon wear\" is now \"Weapons stay clean\".\n- **Docs:** the setup, FAQ, troubleshooting, controls and environment variable pages are rewritten for today's darner.exe; the launcher .bat files work again.\n\n**Known issues**\n- Reflections can sit a little off what they reflect when the scene is drawn at a size other than 2560x1440 (for example DLSS Quality at 1440p). Upscaler mode native DLAA at 1440p avoids it.\n- Phone camera photos have a black band across the top in the phone's gallery.\n- Native 4K with Upscaler off is heavy: on cards below the top tier, use DLSS with native DLAA or a quality mode for playable frame rates.\n- With the F3 numbers panel open, the slowest frames are about 13% slower. Close it for the best frame rate.\n- With \"Dark screen edges\" and \"Screen overlay\" turned off, square blocks can show around treetops and birds against the sky. Turn both back on in F1 for a clean picture.\n- Changing a game setting that rebuilds the picture (such as Soft shadows) in the middle of a game can end it. Change those in the main menu, or start again after changing them.\n- Settings on F1's Untested page above their default can break shadows. Leave them at default.\n- Frame generation at a base rate under about 40 frames a second ghosts on fast motion; 2x is the cleanest.\n- DLSS 5 is very heavy on RTX 20 and 30 cards, whatever its strength.\n- Ray Reconstruction can make water reflections look washed out and smeared. Turn it off (it's off by default) if that bothers you.\n- Ray Reconstruction on/off takes effect at the next start.\n\n**Download:** `darner.exe` is about 320 MB. It is attached below and in the #releases channel on Fluxer.\n\nPut `darner.exe` where the old one was and start it. Settings carry over.\n\n**Feedback and known issues: discussion #976**\n\nsha256 of darner.exe: 88b4a3e1daf3525fb46e1ed36649741c7ae6ce4f0220d89e874a954f4366be20\n",
+      "prerelease": false,
+      "published": "2026-12-15T00:38:05Z",
+      "assets": []
     }
   ],
   "refs": [
@@ -319,6 +327,7 @@
     "refs/tags/v2026.12.13.01",
     "refs/tags/v2026.12.13.02",
     "refs/tags/v2026.12.14.01",
-    "refs/tags/v2026.12.14.02"
+    "refs/tags/v2026.12.14.02",
+    "refs/tags/v2026.12.14.08"
   ]
 }

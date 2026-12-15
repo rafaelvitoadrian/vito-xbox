@@ -130,12 +130,17 @@ pub fn cap(series_s: bool, max: Option<&str>) -> (u32, u32) {
     }
 }
 
+/// Whether `text` asks for no supersampling in so many words (`off`, `0`,
+/// `1`, `1x`), as opposed to a factor or a value that is refused.
+pub fn is_off(text: &str) -> bool {
+    matches!(text.trim().to_ascii_lowercase().as_str(), "off" | "0" | "1" | "1x")
+}
+
 /// The run's supersampling from what is asked.
 pub fn plan(a: Asked) -> Plan {
     let Some(text) = a.factor.map(str::trim).filter(|t| !t.is_empty()) else { return Plan::Off };
     let Some(factor) = factor_of(text) else {
-        let off = matches!(text.to_ascii_lowercase().as_str(), "off" | "0" | "1" | "1x");
-        return if off {
+        return if is_off(text) {
             Plan::Off
         } else {
             Plan::LeftOut(format!("`{text}` is not a factor (1.25, 1.5 or 2; above 1, at most {MOST})"))
@@ -152,7 +157,7 @@ pub fn plan(a: Asked) -> Plan {
     }
     if a.streamline {
         return Plan::LeftOut(
-            "Streamline's frame generation (DARNER_FG_BACKEND=streamline) generates from the window-sized back buffer while its inputs come at the title's output size; darner's own frame generation supersamples"
+            "Streamline's frame generation (DARNER_FG_BACKEND=streamline) generates from the window-sized back buffer while its inputs come at the title's output size; darner's own frame generation supersamples (DARNER_SUPERSAMPLING_STREAMLINE=1 tries it anyway)"
                 .to_owned(),
         );
     }

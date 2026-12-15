@@ -289,15 +289,15 @@ fn band_now() -> Option<Band> {
 
 /// The multiples of the estimate the title's leftover light is kept
 /// between ([`bounds_of`]).
-/// `DARNER_AMBIENT_HOLD=<share>` (0 to 0.9; unset or 0: off): how much of a
+/// `DARNER_AMBIENT_HOLD=<share>` (0 to 0.9; 0: off): how much of a
 /// point's light comes from the room's slow mean instead of what is on screen
 /// now (0.2 without it), with the mean falling four times slower than it
 /// rises. For rooms that go dark when their lamp leaves the view (#305).
+/// Unset: [`HOLD_WITHOUT_RAYS`], or off with a band asked for (`DARNER_AMBIENT_RT`).
 fn hold() -> f32 {
     static HOLD: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| {
-        let share = std::env::var("DARNER_AMBIENT_HOLD").ok().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
-        let share = if share.is_finite() { share.clamp(0.0, 0.9) } else { 0.0 };
+        let share = hold_of(std::env::var("DARNER_AMBIENT_HOLD").ok().as_deref(), rt_band().is_some());
         if share > 0.0 {
             tracing::info!(share, "the stand-in holds the room's light (DARNER_AMBIENT_HOLD)");
         }
@@ -305,20 +305,55 @@ fn hold() -> f32 {
     })
 }
 
-fn bounds() -> (f32, f32) {
+/// The hold without rays when `DARNER_AMBIENT_HOLD` is unset. With the title's leftover light
+/// held to the estimate ([`MOST_WITHOUT_RAYS`]) the estimate alone lights the outdoors, and
+/// it follows what is on screen: without the slow mean's larger share the picture's
+/// brightness jumps as lamps, sky or walls come into view.
+const HOLD_WITHOUT_RAYS: f32 = 0.5;
+
+fn hold_of(set: Option<&str>, band: bool) -> f32 {
+    let unset = if band { 0.0 } else { HOLD_WITHOUT_RAYS };
+    let share = set.map_or(Some(unset), |v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+    if share.is_finite() { share.clamp(0.0, 0.9) } else { 0.0 }
+}
+
+fn bounds() -> (f32, f32, bool) {
     match band_now() {
-        Some(band) => bounds_of(Some(band), crate::rt::rays_found()),
-        None => bounds_of(None, false),
+        Some(band) => bounds_of(Some(band), crate::rt::rays_found(), most_without_rays()),
+        None => bounds_of(None, false, most_without_rays()),
     }
 }
 
-/// With rays and a band, the band's; else at least the estimate and at most
-/// four times it.
-fn bounds_of(band: Option<Band>, builder: bool) -> (f32, f32) {
+/// The floor, ceiling and whether the resolve should use only the estimate.
+/// A band with rays keeps the title's light even if its bounds are equal.
+fn bounds_of(band: Option<Band>, builder: bool, most: f32) -> (f32, f32, bool) {
     match band {
-        Some(b) if builder => (b.least, b.most),
-        _ => (1.0, 4.0),
+        Some(b) if builder => (b.least, b.most, false),
+        _ => (1.0, most, most == 1.0),
     }
+}
+
+/// How many times the estimate the title's own resolve may keep without rays, when
+/// `DARNER_AMBIENT_MOST` is unset. Without rays the probes' memory is not renewed in blocks
+/// of tiles, and those keep the light of frames before: where a person or car stood a moment
+/// ago. Kept up to four times the estimate (the old bound), at dusk outdoors, where that light
+/// is near the estimate's, they showed as dark or bright shapes that trail what moves.
+const MOST_WITHOUT_RAYS: f32 = 1.0;
+
+/// `DARNER_AMBIENT_MOST=<multiple>` (1 or more; 4: the old bound), [`MOST_WITHOUT_RAYS`].
+fn most_without_rays() -> f32 {
+    static MOST: OnceLock<f32> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        let most = most_of(std::env::var("DARNER_AMBIENT_MOST").ok().as_deref());
+        if most != MOST_WITHOUT_RAYS {
+            tracing::info!(most, "the stand-in keeps the title's leftover light up to this multiple (DARNER_AMBIENT_MOST)");
+        }
+        most
+    })
+}
+
+fn most_of(set: Option<&str>) -> f32 {
+    set.and_then(|v| v.trim().parse::<f32>().ok()).filter(|m| m.is_finite()).map_or(MOST_WITHOUT_RAYS, |m| m.max(1.0))
 }
 
 /// `DARNER_AMBIENT_SPECULAR=<share>[,<sky>]`: reflections whose rays found
@@ -488,7 +523,7 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=14, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=15, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -500,6 +535,7 @@ cbuffer Set : register(b0) {
     float follow; float most; float air; float once;
     uint chroma_scrub;
     float least;
+    uint estimate_only;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -837,7 +873,8 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // outdoors, not the blocks of other memory.
     float top = max(dot(found, LUMA) * most, 1e-6);
     float has = dot(was, LUMA);
-    was *= min(1.0, top / max(has, 1e-6));
+    // A luminance limit followed by a per-channel floor would still keep old chroma.
+    was *= estimate_only != 0 ? 0.0 : min(1.0, top / max(has, 1e-6));
     // Never under `least` times the estimate (1 without rays; the band's with them).
     float3 now = max(was, found * least);
     light[p] = pack(now);
@@ -865,9 +902,10 @@ void raise(uint3 at : SV_DispatchThreadID) {
 
 /// The passes' root constants (the `Set` cbuffer of [`SOURCE`]), and the
 /// places in them of the band's top and floor (`most`, `least`).
-const WORDS: usize = 14;
+const WORDS: usize = 15;
 const MOST: usize = 9;
 const LEAST: usize = 13;
+const ESTIMATE_ONLY: usize = 14;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
@@ -1497,7 +1535,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     for (to, v) in words.iter_mut().zip(floats) {
         *to = v.to_bits();
     }
-    let (least, most) = bounds();
+    let (least, most, estimate_only) = bounds();
     words[6] = views.depth_size[0];
     words[7] = views.depth_size[1];
     words[8] = 0.04f32.to_bits();
@@ -1506,6 +1544,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[11] = once_word(once()).to_bits();
     words[12] = u32::from(chroma_scrub());
     words[LEAST] = least.to_bits();
+    words[ESTIMATE_ONLY] = u32::from(estimate_only);
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -1554,6 +1593,22 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without rays the title's leftover light is held to the estimate by default (it kept the
+    /// probes' stale tiles at dusk), the slow mean holds a larger share so the light does not
+    /// jump, and both variables still give the old behaviour back.
+    #[test]
+    fn without_rays_the_leftover_light_is_held_to_the_estimate() {
+        assert_eq!(most_of(None), 1.0);
+        assert_eq!(most_of(Some("4")), 4.0);
+        assert_eq!(most_of(Some("0.5")), 1.0);
+        assert_eq!(most_of(Some("x")), 1.0);
+        assert_eq!(hold_of(None, false), 0.5);
+        assert_eq!(hold_of(None, true), 0.0);
+        assert_eq!(hold_of(Some("0"), false), 0.0);
+        assert_eq!(hold_of(Some("2"), false), 0.9);
+        assert_eq!(hold_of(Some("x"), false), 0.0);
+    }
 
     /// Every pass compiles: one that did not would take the stand-in away
     /// at the first frame (and the one without a depth, itself alone).
@@ -1683,11 +1738,11 @@ mod tests {
         assert_eq!(parse_band("x,1"), None);
         assert_eq!(parse_band("-1,1"), None);
         let band = parse_band("0.7,1.5");
-        // With rays, the band's; without (or no band), the old bounds.
-        assert_eq!(bounds_of(band, true), (0.7, 1.5));
-        assert_eq!(bounds_of(band, false), (1.0, 4.0));
-        assert_eq!(bounds_of(None, true), (1.0, 4.0));
-        assert_eq!(bounds_of(None, false), (1.0, 4.0));
+        assert_eq!(bounds_of(band, true, 4.0), (0.7, 1.5, false));
+        assert_eq!(bounds_of(parse_band("1,1"), true, 1.0), (1.0, 1.0, false));
+        assert_eq!(bounds_of(band, false, 4.0), (1.0, 4.0, false));
+        assert_eq!(bounds_of(band, false, 1.0), (1.0, 1.0, true));
+        assert_eq!(bounds_of(None, false, 1.0), (1.0, 1.0, true));
     }
 
     /// Without rays every role as before; with them only the diffuse
@@ -1722,7 +1777,7 @@ mod tests {
         let names: Vec<&str> =
             block.split(';').map(str::trim).filter(|d| !d.is_empty()).map(|d| d.rsplit(' ').next().unwrap_or(d)).collect();
         assert_eq!(names.len(), WORDS, "{names:?}");
-        assert_eq!((names[MOST], names[LEAST]), ("most", "least"), "{names:?}");
+        assert_eq!((names[MOST], names[LEAST], names[ESTIMATE_ONLY]), ("most", "least", "estimate_only"), "{names:?}");
     }
 
     #[test]

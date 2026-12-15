@@ -47,7 +47,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -565,6 +565,9 @@ pub(crate) fn removal_note() -> String {
     text
 }
 
+const NAME_HEX: usize = 32;
+const SHARD_HEX: usize = 2;
+
 /// A pipeline's name on disk: the hash of what its host
 /// description holds.
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
@@ -573,13 +576,13 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
         h.update(&(part.len() as u64).to_le_bytes());
         h.update(part);
     }
-    h.finalize().to_hex()[..32].to_owned()
+    h.finalize().to_hex()[..NAME_HEX].to_owned()
 }
 
 /// The entry's file for the pipeline named `name` ([`name`], 32 hex
 /// digits).
 fn path_of(dir: &Path, name: &str) -> PathBuf {
-    let split = name.len().min(2);
+    let split = name.len().min(SHARD_HEX);
     dir.join(&name[..split]).join(&name[split..])
 }
 
@@ -587,6 +590,43 @@ fn path_of(dir: &Path, name: &str) -> PathBuf {
 /// the first 16 bytes of its blake3 hash; the blob follows.
 const TAG: &[u8; 8] = b"VICBLOB1";
 const HEADER: usize = 8 + 8 + 16;
+
+/// A scoped blob directory, or Wine's plain fallback directory.
+pub fn is_blob_folder_name(name: &str) -> bool {
+    name == "blobs" || name.starts_with("blobs-")
+}
+
+/// A startup probe before the host device is made. Count blob files in this
+/// platform's folders. Sidecars and temp files do not count.
+pub fn has_saved_blobs(pipelines: &Path) -> bool {
+    has_saved_blobs_for(pipelines, crate::host::on_wine())
+}
+
+fn has_saved_blobs_for(pipelines: &Path, wine: bool) -> bool {
+    fn entries(dir: &Path) -> impl Iterator<Item = std::fs::DirEntry> + use<> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten()
+    }
+    fn hex_name(entry: &std::fs::DirEntry, digits: usize) -> bool {
+        entry.file_name().to_str().is_some_and(|s| s.len() == digits && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    entries(pipelines)
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_str().is_some_and(|name| {
+                let native = name.starts_with("blobs-windows-");
+                if wine { !native && is_blob_folder_name(name) } else { native }
+            })
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .flat_map(|entry| entries(&entry.path()))
+        .filter(|entry| hex_name(entry, SHARD_HEX) && entry.file_type().is_ok_and(|t| t.is_dir()))
+        .flat_map(|entry| entries(&entry.path()))
+        .any(|entry| {
+            hex_name(&entry, NAME_HEX - SHARD_HEX)
+                && entry.metadata().is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
+        })
+}
 
 fn header(blob: &[u8]) -> [u8; HEADER] {
     let mut header = [0u8; HEADER];
@@ -991,13 +1031,19 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
         replace,
     }) {
         pending.remove(name);
-        COUNTS.queue.fetch_sub(1, Relaxed);
+        COUNTS.write_failed.fetch_add(1, Relaxed);
+        COUNTS.queue.fetch_sub(1, Release);
     }
 }
 
 /// The entries given to the writer and not written yet.
 pub(crate) fn queued_writes() -> u64 {
-    COUNTS.queue.load(Relaxed)
+    COUNTS.queue.load(Acquire)
+}
+
+/// Entries that could not be written. Read after the queue size at preload exit.
+pub(crate) fn failed_writes() -> u64 {
+    COUNTS.write_failed.load(Relaxed)
 }
 
 /// The most entries given to the writer and not written yet at once, since
@@ -1012,7 +1058,8 @@ fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
     if pending.get(name).is_some_and(|entry| Arc::ptr_eq(entry, blob)) {
         pending.remove(name);
     }
-    COUNTS.queue.fetch_sub(1, Relaxed);
+    // Publish the write result before reporting that this job left the queue.
+    COUNTS.queue.fetch_sub(1, Release);
 }
 
 /// Sends `job` to the writer, started on first use; whether it went.
